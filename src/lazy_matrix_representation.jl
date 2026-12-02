@@ -162,7 +162,7 @@ end
 
 # For a dense input, the entries of a `KronTerm` are visited factor by factor over the stored entries, with the
 # identities between the factors as ranges of indices, instead of column by column. This skips empty columns.
-function chunked_operator_indices_and_amplitudes_generic!(acc::MulAccumulator{<:AbstractVecOrMat}, term::ProductKronTerm, space::AbstractHilbertSpace, precomp, input_inds, col_offset; kwargs...)
+function chunked_operator_indices_and_amplitudes_generic!(acc::MulAccumulator{<:AbstractVecOrMat}, term::KronTerm, space::ProductSpace, precomp, input_inds, col_offset; kwargs...)
     return _kron_mul!(acc, term.factors, dim(space), 0, 0, true, input_inds)
 end
 # The entries of `amp * kron(…, A_2, I, A_1, I)` on `n` states in the columns `cols ⊆ col+1:col+n`, offset by `row` and `col`.
@@ -500,11 +500,11 @@ end
     v, w = randn(ComplexF64, dim(H)), randn(ComplexF64, dim(H))
     @test mul!(copy(w), L', v, 0.3im, -0.7) ≈ 0.3im * (M' * v) - 0.7 * w
 
-    # A space too large to hold a vector of its dimension. The states with spins 14:40 up are the first ones.
+    # A space too large to hold a vector of its dimension, with a term on distant spins. The states with spins 14:40 down are the first ones.
     using SparseArrays
     heisenberg = sum(S[j][:]'S[j + 1][:] for j in 1:12)
-    M = representation(heisenberg, hilbert_space(S, 1:13))
-    L = representation(heisenberg, hilbert_space(S, 1:40), :lazy)
+    M = representation(heisenberg - 0.5 * S[1][:z], hilbert_space(S, 1:13))
+    L = representation(heisenberg + S[1][:z] * S[39][:z], hilbert_space(S, 1:40), :lazy)
     v = randn(size(M, 1))
     y = L * sparsevec(eachindex(v), v, size(L, 2))
     @test nnz(y) <= length(v) && y[eachindex(v)] ≈ M * v
