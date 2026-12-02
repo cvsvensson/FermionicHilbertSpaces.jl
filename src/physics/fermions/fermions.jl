@@ -209,6 +209,7 @@ end
     @test parityoperator(H) == Diagonal([1, -1, -1, 1])
     @test numberoperator(H) == Diagonal([0, 1, 1, 2])
     @test dim(hilbert_space(f, 1:2, NumberConservation(Int[]))) == 0
+    @test quantumnumbers(hilbert_space(f, 1:3, NumberConservation([1, 1, 2]))) == [1, 2]
     @test hilbert_space(f, 1:2, NumberConservation(1.0)) == hilbert_space(f, 1:2, NumberConservation(1))
     @test_throws ArgumentError NumberConservation(1.5)
     @test dim(hilbert_space(f, 1:2, NumberConservation(1.5, [f[1], f[2]], [1, 0.5]))) == 1
@@ -318,7 +319,7 @@ end
 function hilbert_space(a::Field{Fermion}, labels::AbstractVector, constraint::NumberConservation{T, Missing, Missing}) where {T}
     H = hilbert_space(a, labels)
     N = nbr_of_modes(H)
-    numbers = T === Missing ? (0:N) : _normalize_constraint_values(constraint.total)
+    numbers = T === Missing ? (0:N) : unique(_normalize_constraint_values(constraint.total))
     state_blocks = Vector{statetype(H)}[fixed_particle_number_fockstates(N, n) for n in numbers]
     supports_sector_grouping(constraint) || return ConstrainedSpace(H, only(state_blocks); constraint)
     return _sector_space(H, reduce(vcat, state_blocks; init = statetype(H)[]), OrderedDict(zip(numbers, map(length, state_blocks))), constraint)
