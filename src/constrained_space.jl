@@ -202,10 +202,9 @@ struct RootKeyedIndex{V, D}
     table::V
     dict::D
 end
-function state_position(index::RootKeyedIndex, state, parent)
-    k = state_index(state, parent)
-    return checkbounds(Bool, index.table, k) ? Int(index.table[k]) : _dict_position(index.dict, k)
-end
+state_position(index::RootKeyedIndex, state, parent) = _key_position(index, state_index(state, parent))
+# The position of the state with the parent `state_index` `k`
+_key_position(index::RootKeyedIndex, k) = checkbounds(Bool, index.table, k) ? Int(index.table[k]) : _dict_position(index.dict, k)
 # Out of line: an inlined `Dict` lookup made the table lookups slower.
 @noinline _dict_position(dict, k) = get(dict, k, 0)
 state_position(d::Dict, state, parent) = get(d, state, 0)

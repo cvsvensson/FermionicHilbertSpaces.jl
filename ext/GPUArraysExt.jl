@@ -7,7 +7,7 @@ using NonCommutativeProducts: NCMul
 using SparseArrays: SparseArrays, SparseMatrixCSC
 import FermionicHilbertSpaces: _canonicalize_repr, _convert_repr_eltype, _gather_input, _repr_eltype, _skip_outside, _terms_matrix,
     change_basis, default_indexing_alg, default_partial_trace_alg, embed, partial_trace, partial_trace!, partial_transpose, partial_transpose!,
-    push_inds_amps!, state_position
+    _key_position, push_inds_amps!, state_position
 using FermionicHilbertSpaces: AbstractHilbertSpace, AbstractSubspace, Axes, ConstrainedSpace, DeviceFermionicSpace,
     DeviceProductSpace, FermionicSpace, NoScalarIndexingAlg, Op, ProductCodes, ProductOperator, ProductSpace,
     RootKeyedIndex, _SpaceMapping,
@@ -101,10 +101,7 @@ Adapt.adapt_structure(to, H::ConstrainedSpace{<:Any, <:Any, <:Union{AbstractGPUA
 Adapt.adapt_structure(to, states::ProductCodes) = ProductCodes(adapt(to, states.parent), adapt(to, states.codes))
 # The device copy of a table index drops its unused dictionary, which has no device version.
 Adapt.adapt_structure(to, index::RootKeyedIndex) = isempty(index.table) ? index : RootKeyedIndex(adapt(to, index.table), nothing)
-function state_position(index::RootKeyedIndex{<:Any, Nothing}, state, parent)
-    k = state_index(state, parent)
-    return iszero(k) ? 0 : Int(index.table[k])
-end
+_key_position(index::RootKeyedIndex{<:Any, Nothing}, k) = iszero(k) ? 0 : Int(index.table[k])
 
 # A subspace index that finds `key(state, parent)` by binary search in the sorted `keys`, for the `Dict` indices,
 # which have no device version

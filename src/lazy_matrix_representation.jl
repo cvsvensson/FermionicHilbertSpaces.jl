@@ -162,7 +162,7 @@ end
 
 # For a dense input, the entries of a `KronTerm` are visited factor by factor over the stored entries, with the
 # identities between the factors as ranges of indices, instead of column by column. This skips empty columns.
-function chunked_operator_indices_and_amplitudes_generic!(acc::MulAccumulator{<:AbstractVecOrMat}, term::KronTerm, space::AbstractHilbertSpace, precomp, input_inds, col_offset; kwargs...)
+function chunked_operator_indices_and_amplitudes_generic!(acc::MulAccumulator{<:AbstractVecOrMat}, term::ProductKronTerm, space::AbstractHilbertSpace, precomp, input_inds, col_offset; kwargs...)
     return _kron_mul!(acc, term.factors, dim(space), 0, 0, true, input_inds)
 end
 # The entries of `amp * kron(…, A_2, I, A_1, I)` on `n` states in the columns `cols ⊆ col+1:col+n`, offset by `row` and `col`.
@@ -441,6 +441,40 @@ end
     # terms of one group with factors of different concrete types, and a complex coefficient
     H2 = tensor_product(hilbert_space(f, [1, :a]), hilbert_space(b, 3))
     @test lazy_matches(1im * f[1]' * f[:a] + hc + 0.5im * f[1]' * f[1] + b' * b, H2)
+end
+
+@testitem "Operators on constrained product spaces" begin
+    using LinearAlgebra
+    using FermionicHilbertSpaces: open_system, dissipator
+    # The reference is the matrix on the parent restricted to the states of `H`
+    function reference(op, H)
+        idx = [state_index(s, parent(H)) for s in basisstates(H)]
+        return representation(op, parent(H))[idx, idx]
+    end
+    function agrees(op, H; projection)
+        M = reference(op, H)
+        L = representation(op, H, :lazy; projection)
+        v = randn(ComplexF64, dim(H))
+        return representation(op, H; projection) ≈ M && L * v ≈ M * v && L' * v ≈ M' * v
+    end
+    @spins S 1 // 2
+    @fermions f
+    N = 4
+    Hf = hilbert_space(f, 1:2)
+    H = tensor_product(Hf, (hilbert_space(S[k]) for k in 1:N)...; constraint = NumberConservation(1, [Hf]) * (sum(S[k][:z] for k in 1:N) => 0))
+    ring = sum(S[k][:x] * S[mod1(k + 1, N)][:x] + S[k][:y] * S[mod1(k + 1, N)][:y] + 0.5 * S[k][:z] * S[mod1(k + 1, N)][:z] for k in 1:N)
+    op = ring + 0.3 * (f[1]' * f[2] + hc) + f[1]' * f[1] * S[1][:z] + 0.2 * S[2][:z]
+    @test agrees(op, H; projection = false)
+    @test agrees(op, H; projection = true)
+
+    leaving = ring + S[1][:+]
+    @test agrees(leaving, H; projection = true)
+    @test_throws ArgumentError representation(leaving, H)
+    @test_throws ArgumentError representation(leaving, H, :lazy) * ones(dim(H))
+
+    Hlr, _, _, left, right = open_system(hilbert_space(S, 1:3, sum(S[k][:z] for k in 1:3) => 1 // 2))
+    ham = sum(S[k][:+] * S[k + 1][:-] + hc for k in 1:2) + 0.3 * S[1][:z]
+    @test agrees(-1im * (left(ham) - right(ham)) + sum(dissipator(S[k][:z]) for k in 1:3), Hlr; projection = false)
 end
 
 @testitem "lazy mul! on product spaces" begin
