@@ -127,10 +127,11 @@ function operator_indices_and_amplitudes!(accumulator, op, space; kwargs...)
     return operator_indices_and_amplitudes_generic!(accumulator, op, space, precomp; kwargs...)
 end
 
+const _OUTSIDE_SPACE = ArgumentError("The operator maps basis states of this space to states outside it. Pass `projection=true` to drop those matrix elements (correct when the operator should act within this subspace), or use a space that also contains the output states (e.g. one including the neighbouring sectors).")
 # Whether `outind` lies outside the space and `projection` allows skipping it. Throws if it lies outside and `projection` is false.
 function _skip_outside(outind, projection)
     iszero(outind) || return false
-    projection || throw(ArgumentError("The operator maps basis states of this space to states outside it. Pass `projection=true` to drop those matrix elements (correct when the operator should act within this subspace), or use a space that also contains the output states (e.g. one including the neighbouring sectors)."))
+    projection || throw(_OUTSIDE_SPACE)
     return true
 end
 # On a transposed group, `newstate` holds the transposed action: an output outside the space is an element
@@ -448,13 +449,15 @@ operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, space, pre
 # On spaces with a basis-state loop (for example a constrained space over a ProductSpace) and for formats with no method of its own,
 # `_terms_matrix` builds the sum of all terms.
 function __matrix_representation(op::NCAdd, bases, space, repr, chunking; tree_split = 10, projection = false, kwargs...)
-    Hout = _output_space(space)
-    if !projection && repr isa Union{EagerDenseRepr, EagerSparseRepr} && _by_matrices(op, space) && Hout !== _product_parent(Hout)
-        return _checked_subspace_matrix(op, bases, Hout, _input_space(space), repr; tree_split, kwargs...)
-    end
     prodops = _product_terms(op, bases, space, repr; tree_split, projection, kwargs...)
     T = _repr_eltype(promote_type(mapreduce(mat_eltype, promote_type, prodops), typeof(op.coeff)), repr)
-    return _terms_matrix(T, prodops, op.coeff, space, repr, chunking; projection, kwargs...)
+    try
+        return _terms_matrix(T, prodops, op.coeff, space, repr, chunking; projection, kwargs...)
+    catch e
+        # Checking term by term is faster, but misses terms that keep a subspace only as a sum
+        e === _OUTSIDE_SPACE && repr isa Union{EagerDenseRepr, EagerSparseRepr} && _by_matrices(op, space) || rethrow()
+        return _checked_subspace_matrix(op, bases, _output_space(space), _input_space(space), repr; tree_split, kwargs...)
+    end
 end
 # Terms that act by matrices can keep a subspace only as a sum, and only up to roundoff. The sum is built with rows on
 # all states of the parent, and its rows outside the subspace must be roundoff.
@@ -463,7 +466,9 @@ function _checked_subspace_matrix(op, bases, Hout, Hin, repr; kwargs...)
     M = __matrix_representation(op, bases, Axes(P, Hin), EagerSparseRepr{_repr_eltype(Missing, repr)}(), NoChunking(); projection = true, kwargs...)
     inside = [state_index(state, P) for state in basisstates(Hout)]
     outside = setdiff(1:dim(P), inside)
-    maximum(abs, nonzeros(M[outside, :]); init = zero(real(eltype(M)))) <= _roundoff(M) || _skip_outside(0, false)
+    # The roundoff of a rotation scales with the dimension of the rotated group
+    tol = _roundoff(M) / size(M, 1) * maximum(g -> _acts_by_matrix(g) ? dim(g) : 1, groups(P))
+    maximum(abs, nonzeros(M[outside, :]); init = zero(real(eltype(M)))) <= tol || throw(_OUTSIDE_SPACE)
     return repr isa EagerDenseRepr ? Matrix(M[inside, :]) : M[inside, :]
 end
 # A group with `_acts_by_matrix`, such as an eigenbasis, has basis vectors `_basis_vectors(group)` in `parent(group)`, so

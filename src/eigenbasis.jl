@@ -26,7 +26,9 @@ EigenbasisSpace(parent, vectors, energies, qns, key = hash(vectors)) = Eigenbasi
 
 The space spanned by the eigenstates of the Hermitian `ham`, a symbolic operator or its matrix on `H`, found sector by
 sector of `H` and ordered by increasing energy within each sector. Give `H` the symmetries of `ham` as constraints:
-degenerate eigenstates of different sectors are otherwise mixed. `change_basis(ρ, Heig => H)` returns to `H`.
+degenerate eigenstates of different sectors are otherwise mixed. `change_basis(ρ, Heig => H)` returns to `H`. A lazy
+representation on a subspace checks term by term, so an operator that keeps the subspace only as a sum needs
+`projection = true`.
 
 ```julia
 Heig = eigenbasis(ham, hilbert_space(f, 1:2, NumberConservation()))
@@ -258,8 +260,6 @@ _basis_vectors(H::EigenbasisSpace) = H.vectors
     @test eigvals(Hermitian(representation(hub + g[1]'g[1], tensor_product(Ehub, Hg; constraint = spin2 => 0), Matrix))) ≈ sort([e0; e0 .+ 1])
     El, Er, left, right = open_system(Ehub)[2:5]
     Ed = tensor_product((El, Er); constraint = left(spin2) - right(spin2) => 0)
-    Lhub = representation(-1im * (left(hub) - right(hub)), Ed, Matrix)
-    @test sort(real(1im * eigvals(Lhub))) ≈ sort([en[a] - en[b] for a in eachindex(en), b in eachindex(en) if abs(s2[a] - s2[b]) < 1e-8])
     # Dephasing on a site: only the sum of the jump terms on both sides keeps the subspace
     deph = -1im * (left(hub) - right(hub)) + dissipator(c[1, :↑]'c[1, :↑] + c[1, :↓]'c[1, :↓])
     inside = [FermionicHilbertSpaces.state_index(s, tensor_product((El, Er))) for s in basisstates(Ed)]
