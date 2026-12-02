@@ -31,12 +31,14 @@ NonCommutativeProducts.mul_effect(a::MatrixOperator, b::AbstractSym) = _commute_
 NonCommutativeProducts.mul_effect(a::AbstractSym, b::MatrixOperator) = _commute_or_keep(a, b, b, a)
 NonCommutativeProducts.mul_effect(a::MatrixOperator, b::MatrixOperator) = a.space == b.space ? MatrixOperator(a.matrix * b.matrix, a.space) : _commute_or_keep(a, b, a, b)
 function NonCommutativeProducts.mul_effect(a::MatrixOperator, s::SymbolicState)
-    a.space == s.space && has_ket(s) || return _commute_or_keep(a, s, a, s)
+    a.space == s.space || return _commute_or_keep(a, s, a, s)
+    has_ket(s) || throw(ArgumentError("Cannot act with operator $a on the left of $s"))
     column = sparse(a.matrix[:, state_index(s.ket, s.space)])
     return AddTerms([_scaled_state(c, SymbolicState(s.space, basisstate(i, s.space), s.bra)) for (i, c) in zip(findnz(column)...)])
 end
 function NonCommutativeProducts.mul_effect(s::SymbolicState, a::MatrixOperator)
-    a.space == s.space && has_bra(s) || return _commute_or_keep(s, a, a, s)
+    a.space == s.space || return _commute_or_keep(s, a, a, s)
+    has_bra(s) || throw(ArgumentError("Cannot act with operator $a on the right of $s"))
     row = sparse(a.matrix[state_index(s.bra, s.space), :])
     return AddTerms([_scaled_state(c, SymbolicState(s.space, s.ket, basisstate(i, s.space))) for (i, c) in zip(findnz(row)...)])
 end
@@ -73,7 +75,7 @@ end
 
 @testitem "MatrixOperator" begin
     using LinearAlgebra
-    using FermionicHilbertSpaces: MatrixOperator, eigenbasis, energies, open_system, dissipator
+    using FermionicHilbertSpaces: MatrixOperator, eigenbasis, energies, eigenvectors, open_system, dissipator
     @fermions f
     @boson b
     ham = sum(0.3k * f[k]'f[k] for k in 1:3) + sum(0.5 * f[k]'f[k + 1] + hc for k in 1:2) + 0.7 * f[1]'f[1] * f[2]'f[2]
@@ -97,6 +99,9 @@ end
     A = MatrixOperator(M, H)
     @test representation(A, H) ≈ M
     @test representation(A * f[1], H) ≈ M * representation(f[1], H)
+    # In an eigenbasis of its space, the matrix is rotated like other operators
+    EH = eigenbasis(f[1]'f[1] + 0.5 * (f[1]'f[2] + hc), H)
+    @test representation(A * f[1], EH) ≈ eigenvectors(EH)' * M * representation(f[1], H) * eigenvectors(EH)
     Hb = hilbert_space(b, 3)
     @test representation(A * b', tensor_product(H, Hb)) ≈ kron(Matrix(representation(b', Hb)), M)
     Hn = hilbert_space(f, 1:3, NumberConservation(1))
@@ -109,6 +114,7 @@ end
 
     k = Kets(H)
     @test representation(A * k[2], H) ≈ M[:, 2]
+    @test_throws ArgumentError A * k[1]'
     P = tensor_product(H, Hb)
     @test_throws ArgumentError representation(MatrixOperator(rand(12, 12), P), P)
 end

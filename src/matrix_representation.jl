@@ -458,14 +458,22 @@ function _product_terms(op::NCAdd, bases, space, repr; kwargs...)
     Hin, Hout = _input_space(space), _output_space(space)
     repr isa Union{EagerDenseRepr, EagerSparseRepr} && _by_matrices(op, space) || return _partitioned_terms(NCterms(op), bases, groups(Hin))
     P = _product_parent(Hin)
-    terms = P isa ProductSpace ? _product_terms(op, bases, P, repr; kwargs...) :
-        [KronTerm(((sparse(c * _term_matrix_representation(m, P, EagerSparseRepr{_repr_eltype(Missing, repr)}(), NoChunking(); kwargs...)), 1),)) for (m, c) in op.dict]
+    terms = P isa ProductSpace ? _product_terms(op, bases, P, repr; kwargs...) : _root_terms(op, P, EagerSparseRepr{_repr_eltype(Missing, repr)}(); kwargs...)
     Hin === P === Hout && return terms
     P == _product_parent(Hout) || throw(ArgumentError("Both axes must be subspaces of one space, got `$Hout` and `$Hin`."))
     cols = [state_index(state, P) for state in basisstates(Hin)]
     rows = zeros(Int, dim(P))
     foreach(((k, state),) -> rows[state_index(state, P)] = k, enumerate(basisstates(Hout)))
     return [_SubspaceTerm(term, P, cols, rows) for term in terms]
+end
+# The terms without a factor that acts by its own matrix are one term, the matrix of their sum, so that a root whose
+# basis is given in another space rotates it once, and so that only their sum has to keep that space.
+function _root_terms(op, P, repr; kwargs...)
+    bymatrix = filter(((m, _),) -> any(x -> _is_matrix_factor(x, P), m.factors), op.dict)
+    plain = NCAdd(zero(op.coeff), filter(((m, _),) -> !haskey(bymatrix, m), op.dict))
+    matrices = Any[c * _term_matrix_representation(m, P, repr, NoChunking(); kwargs...) for (m, c) in bymatrix]
+    isempty(plain.dict) || push!(matrices, _matrix_representation_single_space(plain, P, repr, NoChunking(); kwargs...))
+    return [KronTerm(((sparse(M), 1),)) for M in matrices]
 end
 _product_parent(H::AbstractSubspace) = parent(H)
 _product_parent(H) = H

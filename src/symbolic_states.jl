@@ -551,10 +551,14 @@ function vector_representation(op::Union{NCMul,NCAdd}, space::AbstractHilbertSpa
 end
 # `kind` is `:kets` or `:bras`, as computed by `_operator_type`
 Base.@constprop :aggressive function _vector_representation(op::NCMul, space::AbstractHilbertSpace, repr, kind; kwargs...)
-    # Operators left unevaluated on kets, as on an eigenbasis that does not span its groups, act by their matrix
-    k = something(findfirst(x -> x isa SymbolicState, op.factors), 1)
-    if kind === :mixed && k > 1 && all(x -> x isa SymbolicState && isket(x), op.factors[k:end])
-        return representation(NCMul(op.coeff, op.factors[1:(k - 1)]), space) * vector_representation(NCMul(1, op.factors[k:end]), space, repr; kwargs...)
+    if kind === :mixed
+        # Operators left unevaluated on kets or bras, as on an eigenbasis that does not span its groups, act by their
+        # matrix. They commute with the states of other groups, so they are collected on their side of the states.
+        states = filter(x -> x isa SymbolicState, op.factors)
+        length(states) == length(groups(space)) && (all(isket, states) || all(isbra, states)) || throw(_mixed_error(op))
+        M = representation(NCMul(op.coeff, filter(x -> !(x isa SymbolicState), op.factors)), space; kwargs...)
+        v = vector_representation(NCMul(1, states), space, repr; kwargs...)
+        return all(isket, states) ? M * v : v * M
     end
     symstates = op.factors
     perm = map(symstates) do state
@@ -623,7 +627,8 @@ function representation(op, space::Union{AbstractHilbertSpace,Axes}, repr=EagerS
         end
         return matrix_representation(op, space, repr; kwargs...)
     elseif type == :mixed
-        throw(_mixed_error(op))
+        space isa Axes && throw(_mixed_error(op))
+        return _vector_representation(op, space, _vector_format(repr), type; kwargs...)
     else
         return matrix_representation(op, space, repr; kwargs...)
     end
