@@ -361,7 +361,7 @@ function _product_terms(op::NCAdd, bases, space::ProductSpace, repr::Union{Eager
         push!(get!(() -> [], by_span, minimum(prodop.inds):maximum(prodop.inds)), prodop)
     end
     for n in eachindex(spaces), span in (n:(n + 1), (n - 1):n)
-        if span != eachindex(spaces) && haskey(by_span, n:n) && haskey(by_span, span)
+        if span != eachindex(spaces) && !_acts_by_matrix(spaces[n]) && haskey(by_span, n:n) && haskey(by_span, span)
             append!(by_span[span], pop!(by_span, n:n))
         end
     end
@@ -369,7 +369,10 @@ function _product_terms(op::NCAdd, bases, space::ProductSpace, repr::Union{Eager
     for p in get(by_span, eachindex(spaces), [])
         push!(get!(() -> [], products, (p.inds, map(op -> op.factors, Base.tail(p.ops)))), p)
     end
-    sums = [(convert(SparseMatrixCSC, _sum_matrices([_span_matrix(p, span, spaces, local_repr; kwargs...) for p in prodops], local_repr; tree_split)), _stride(spaces, first(span))) for (span, prodops) in by_span if span != eachindex(spaces)]
+    span_matrices(span, prodops) = length(span) == 1 && _acts_by_matrix(spaces[only(span)]) ?
+        _root_matrices(sum(p -> NCAdd(only(p.ops)), prodops), spaces[only(span)], local_repr; kwargs...) :
+        [_span_matrix(p, span, spaces, local_repr; kwargs...) for p in prodops]
+    sums = [(convert(SparseMatrixCSC, _sum_matrices(span_matrices(span, prodops), local_repr; tree_split)), _stride(spaces, first(span))) for (span, prodops) in by_span if span != eachindex(spaces)]
     return [_split_diagonals(sums, dim(space)); [_kron_term(ps, spaces, local_repr; kwargs...) for ps in values(products)]]
 end
 function _span_matrix(prodop, span, spaces, repr; kwargs...)
@@ -409,6 +412,7 @@ struct KronTerm{F <: Tuple}
     factors::F
 end
 mat_eltype(term::KronTerm) = eltype(first(first(term.factors)))
+_roundoff(term::KronTerm) = 100 * eps(float(real(mat_eltype(term)))) * prod(((A, _),) -> size(A, 1) * maximum(abs, nonzeros(A); init = 0), term.factors)
 precomputation_before_operator_application(::KronTerm, ::AbstractHilbertSpace) = nothing
 function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, space::AbstractHilbertSpace, precomp, input_inds, col_offset; kwargs...)
     return _foldl_columns(accumulator, term.factors, input_inds) do accumulator, j, digits
@@ -464,30 +468,33 @@ function _product_terms(op::NCAdd, bases, space, repr; tree_split = 10, kwargs..
     cols = [state_index(state, P) for state in basisstates(Hin)]
     rows = zeros(Int, dim(P))
     foreach(((k, state),) -> rows[state_index(state, P)] = k, enumerate(basisstates(Hout)))
-    return [_SubspaceTerm(term, P, cols, rows) for term in terms]
+    return [_SubspaceTerm(term, P, cols, rows, _roundoff(term)) for term in terms]
 end
+_root_terms(op, P, repr; kwargs...) = [KronTerm(((sparse(M), 1),)) for M in _root_matrices(op, P, repr; kwargs...)]
 # Terms without a factor that acts by its own matrix are summed, so that an eigenbasis rotates once and a sum that keeps
 # a sector is represented on it.
-function _root_terms(op, P, repr; kwargs...)
+function _root_matrices(op, P, repr; kwargs...)
     plain = filter(((m, _),) -> !any(x -> _is_matrix_factor(x, P), m.factors), op.dict)
     matrices = AbstractMatrix[c * _term_matrix_representation(m, P, repr, NoChunking(); kwargs...) for (m, c) in op.dict if !haskey(plain, m)]
     isempty(plain) || push!(matrices, _matrix_representation_single_space(NCAdd(zero(op.coeff), plain), P, repr, NoChunking(); kwargs...))
-    return [KronTerm(((sparse(M), 1),)) for M in matrices]
+    return matrices
 end
 _product_parent(H::AbstractSubspace) = parent(H)
 _product_parent(H) = H
 # `term` of the product `parent` on a subspace, whose basis state k is the state `cols[k]` of `parent`, and whose basis
-# state `rows[i]` is the state i of `parent` (0 for a state outside the subspace).
-struct _SubspaceTerm{K, P}
+# state `rows[i]` is the state i of `parent` (0 for a state outside the subspace). Separately rotated terms that only
+# together keep the subspace leave it by roundoff, so amplitudes outside it up to `tol` are dropped.
+struct _SubspaceTerm{K, P, T}
     term::K
     parent::P
     cols::Vector{Int}
     rows::Vector{Int}
+    tol::T
 end
 mat_eltype(t::_SubspaceTerm) = mat_eltype(t.term)
 precomputation_before_operator_application(::_SubspaceTerm, ::AbstractHilbertSpace) = nothing
 function chunked_operator_indices_and_amplitudes_generic!(accumulator, t::_SubspaceTerm, space::AbstractHilbertSpace, precomp, input_inds, col_offset; projection = false, _...)
-    rows = _SubspaceRows(accumulator, t.rows, projection)
+    rows = _SubspaceRows(accumulator, t.rows, projection, t.tol)
     for k in input_inds
         j = t.cols[k]
         chunked_operator_indices_and_amplitudes_generic!(rows, t.term, t.parent, nothing, j:j, j - k + col_offset)
@@ -496,13 +503,15 @@ function chunked_operator_indices_and_amplitudes_generic!(accumulator, t::_Subsp
 end
 operator_indices_and_amplitudes_generic!(accumulator, t::_SubspaceTerm, space, precomp; kwargs...) =
     chunked_operator_indices_and_amplitudes_generic!(accumulator, t, t.parent, precomp, eachindex(t.cols), 0; kwargs...)
-struct _SubspaceRows{A}
+struct _SubspaceRows{A, T}
     accumulator::A
     rows::Vector{Int}
     projection::Bool
+    tol::T
 end
 function push_inds_amps!(a::_SubspaceRows, outind, inind, amp)
     row = a.rows[outind]
+    iszero(row) && abs(amp) <= a.tol && return nothing
     _skip_outside(row, a.projection) || push_inds_amps!(a.accumulator, row, inind, amp)
     return nothing
 end

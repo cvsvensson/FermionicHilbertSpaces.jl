@@ -94,7 +94,7 @@ end
 _transposed(op) = op
 _transposed(op::ProductOperator{C}) where {C} = ProductOperator{C}(op.ops, map(TransposedSpace, op.spaces), op.inds)
 _transposed(term::KronTerm) = KronTerm(map(((A, r),) -> (_transposed_matrix(A), r), term.factors))
-_transposed(t::_SubspaceTerm) = _SubspaceTerm(_transposed(t.term), TransposedSpace(t.parent), t.cols, t.rows)
+_transposed(t::_SubspaceTerm) = _SubspaceTerm(_transposed(t.term), TransposedSpace(t.parent), t.cols, t.rows, t.tol)
 # Symmetric factors, such as the diagonal term of a product space, are shared instead of copied.
 _transposed_matrix(A) = issymmetric(A) ? A : copy(transpose(A))
 _transposed_precomp(L::LazyOperator) = L.precomp
