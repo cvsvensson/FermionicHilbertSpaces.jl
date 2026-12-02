@@ -7,11 +7,20 @@ end
 
 function ConstrainedSpace(space, states; constraint = NoConstraint())
     parent, members = unnest(space, states)
-    stored = _stored_states(members)
+    stored = pack_states(parent, _stored_states(members))
     ConstrainedSpace(parent, stored, build_subspace_index(constraint, parent, stored))
 end
 ConstrainedSpace(space::H, states::S, index) where {H,S} = ConstrainedSpace{eltype(states),H,S,typeof(index)}(space, states, index)
 ConstrainedSpace(::AbstractSubspace, states, index) = throw(nested_subspace_error())
+
+# A subspace of a product space with `Int` indices stores the codes of its states.
+pack_states(parent, states) = states
+function pack_states(parent::ProductSpace, states)
+    states isa ProductCodes && states.parent === parent && return states
+    (isnothing(parent.lininds) || !all(s -> s isa statetype(parent), states)) && return states
+    codes = Int[state_index(s, parent) - 1 for s in states]
+    return any(<(0), codes) ? states : ProductCodes(parent, codes)
+end
 
 Base.parent(H::ConstrainedSpace) = H.parent
 subspace_states(H::ConstrainedSpace) = H.states
@@ -164,14 +173,15 @@ function root_keyed_index(space, states)
     return isnothing(fill_positions!(positions, space, states)) ? nothing : RootKeyedIndex(table, dict)
 end
 function fill_positions!(positions, space, states)
-    for (i, state) in enumerate(states)
-        k = state_index(state, space)
+    for (i, k) in enumerate(_parent_keys(states, space))
         iszero(k) && return nothing
-        iszero(get(positions, k, 0)) || throw(_duplicate_state_error(state))
+        iszero(get(positions, k, 0)) || throw(_duplicate_state_error(states[i]))
         positions[k] = i
     end
     return positions
 end
+_parent_keys(states, space) = Iterators.map(state -> state_index(state, space), states)
+_parent_keys(states::ProductCodes, space) = Iterators.map(code -> code + 1, states.codes)
 # The position of each of `states`, which must appear once each.
 function position_dict(states)
     d = Dict{eltype(states),Int}()

@@ -26,7 +26,7 @@ map_parent(f, H::SectorHilbertSpace) = SectorHilbertSpace(f(parent(H)), H.ordere
 function sector_space(space, states, sector_function, constraint)
     B = statetype(space)
     parent, members = unnest(space, states)
-    if members isa Vector{B} && !isempty(members) && allequal(sector_function, members)
+    if members isa AbstractVector{B} && !isempty(members) && allequal(sector_function, members)
         qn = sector_function(first(members))
         ismissing(qn) || return _sector_space(parent, OrderedDict(qn => members), constraint)
     end

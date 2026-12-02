@@ -9,7 +9,7 @@ import FermionicHilbertSpaces: _canonicalize_repr, _convert_repr_eltype, _gather
     change_basis, default_indexing_alg, default_partial_trace_alg, embed, partial_trace, partial_trace!, partial_transpose, partial_transpose!,
     push_inds_amps!, state_position
 using FermionicHilbertSpaces: AbstractHilbertSpace, AbstractSubspace, Axes, ConstrainedSpace, DeviceFermionicSpace,
-    DeviceProductSpace, FermionicSpace, NoScalarIndexingAlg, Op, ProductOperator, ProductSpace,
+    DeviceProductSpace, FermionicSpace, NoScalarIndexingAlg, Op, ProductCodes, ProductOperator, ProductSpace,
     RootKeyedIndex, _SpaceMapping,
     SpinSpace, TruncatedBosonicHilbertSpace, TupleConcretizer, __concretize,
     chunked_operator_indices_and_amplitudes_generic!, dim, mat_eltype, nbr_of_modes, precomputation_before_operator_application,
@@ -96,8 +96,9 @@ end
 Adapt.adapt_structure(to::DeviceAdaptor, H::AbstractSubspace) =
     ConstrainedSpace(adapt(to, parent(H)), adapt(to, subspace_states(H)), adapt(to, _sorted_index(subspace_index(H))))
 # Limited to device copies, whose arrays the backend's own adaptor must reach
-Adapt.adapt_structure(to, H::ConstrainedSpace{<:Any, <:Any, <:AbstractGPUArray}) =
+Adapt.adapt_structure(to, H::ConstrainedSpace{<:Any, <:Any, <:Union{AbstractGPUArray, ProductCodes{<:Any, <:Any, <:AbstractGPUArray}}}) =
     ConstrainedSpace(H.parent, adapt(to, H.states), adapt(to, H.index))
+Adapt.adapt_structure(to, states::ProductCodes) = ProductCodes(adapt(to, states.parent), adapt(to, states.codes))
 # The device copy of a table index drops its unused dictionary, which has no device version.
 Adapt.adapt_structure(to, index::RootKeyedIndex) = isempty(index.table) ? index : RootKeyedIndex(adapt(to, index.table), nothing)
 function state_position(index::RootKeyedIndex{<:Any, Nothing}, state, parent)

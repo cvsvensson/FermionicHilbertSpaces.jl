@@ -108,6 +108,14 @@ end
 @inline function _split_digit(code, stride, d)
     return ispow2(stride) & ispow2(d) ? (code >> trailing_zeros(stride)) & (d - one(d)) : rem(div(code, stride), d)
 end
+# The states of the product space `parent` with the codes `codes`, decoded on access.
+struct ProductCodes{B,P,V} <: AbstractVector{B}
+    parent::P
+    codes::V
+end
+ProductCodes(parent::_ProductSpace{B}, codes) where {B} = ProductCodes{B,typeof(parent),typeof(codes)}(parent, codes)
+Base.size(states::ProductCodes) = size(states.codes)
+Base.@propagate_inbounds Base.getindex(states::ProductCodes, i::Int) = _product_basisstate(states.codes[i], states.parent)
 function _state_index(state::ProductState, H::_ProductSpace)
     inds = _factor_indices(state, H)
     # `all` on a tuple of one type keeps the tuple in memory, which on a GPU is slow local memory
