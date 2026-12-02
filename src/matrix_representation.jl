@@ -156,7 +156,7 @@ end
         state = basisstate(inind, space)
         newstate, amp = _apply_local_operators(op, state, space, precomp)
         if !iszero(amp)
-            outind = state_index(newstate, space)
+            outind = newstate == state ? inind : state_index(newstate, space)
             if !_skip_outside(outind, projection, newstate, state, space)
                 push_inds_amps!(accumulator, outind, inind - col_offset, amp)
             end
