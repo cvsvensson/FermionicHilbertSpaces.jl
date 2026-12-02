@@ -401,6 +401,16 @@ end
     @test eigvals(Symmetric(Matrix(matrix_representation(op, H)))) ≈ exact
 end
 
+@testitem "== of product states with more than 32 entries of different types" begin
+    import FermionicHilbertSpaces: ProductState, BosonicState, SpinState
+    entry(i, n) = isodd(i) ? BosonicState(n) : SpinState(1 // 2)
+    s1 = ProductState(ntuple(i -> entry(i, 0), 34))
+    s2 = ProductState(ntuple(i -> entry(i, 0), 34))
+    s3 = ProductState(ntuple(i -> entry(i, i == 33), 34))
+    @test (s1 == s2) == (s1.states == s2.states) == true
+    @test (s1 == s3) == (s1.states == s3.states) == false
+end
+
 @testitem "Fermion ordering" begin
     import FermionicHilbertSpaces: state_mapper
     @fermions f
