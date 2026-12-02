@@ -24,7 +24,7 @@ add_tag(H::TransposedSpace, tag) = TransposedSpace(add_tag(H.parent, tag))
 groups(H::TransposedSpace) = map(TransposedSpace, groups(H.parent))
 factors(H::TransposedSpace) = map(TransposedSpace, factors(H.parent))
 TransposedSpace(H::ProductSpace) = ProductSpace(map(TransposedSpace, groups(H)))
-TransposedSpace(H::AbstractSubspace) = map_parent(TransposedSpace, H)
+TransposedSpace(H::AbstractSubspace) = rewrap(H, TransposedSpace(parent(H)))
 state_mapper(H::TransposedSpace, Hs) = state_mapper(H.parent, Hs)
 combine_states(states, H::TransposedSpace) = combine_states(states, H.parent)
 Base.parent(H::TransposedSpace) = H.parent
@@ -346,6 +346,10 @@ end
             @test transpose(representation(op, H, :lazy)) * v ≈ transpose(M) * v
         end
     end
+    Hmodes = hilbert_space(c, 1:3, NumberConservation(0:1, [c[1], c[2]]))
+    op = c[1]' * c[2] + hc + 0.5 * c[3]' * c[3]
+    @test representation(op, Hmodes, :lazy) * ones(dim(Hmodes)) ≈ representation(op, Hmodes) * ones(dim(Hmodes))
+
     H = hilbert_space(c, 1:3, NumberConservation(0:1))
     @test representation(c[1], TransposedSpace(H), Matrix) ≈ transpose(representation(c[1], H, Matrix))
 
