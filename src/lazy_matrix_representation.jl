@@ -44,11 +44,11 @@ end
 
 # Data that `lazy_mul!` needs to apply `op` on `space`, computed once when the `LazyOperator`
 # is constructed. For an `NCAdd` it is a vector of `(term, precomp)` tuples for the terms of
-# `op` without its scalar, which are the same as those of the eager representation.
+# `op` without its scalar.
 lazy_precomputation(op, space; _...) = precomputation_before_operator_application(op, space)
 function lazy_precomputation(op::NCAdd, space; projection)
     bases = group_ids(space)
-    terms = length(bases) == 1 ? NCterms(op) : _product_terms(op, bases, space, EagerSparseRepr(); projection)
+    terms = length(bases) == 1 ? NCterms(op) : _split_diagonals(_product_terms(op, bases, space, EagerSparseRepr(); projection), MAX_TABLE_SIZE)
     return _precomputed_terms(terms, space)
 end
 
@@ -460,6 +460,15 @@ end
     L, M = representation(op, H, :lazy), representation(op, H)
     v, w = randn(ComplexF64, dim(H)), randn(ComplexF64, dim(H))
     @test mul!(copy(w), L', v, 0.3im, -0.7) ≈ 0.3im * (M' * v) - 0.7 * w
+
+    # A space too large to hold a vector of its dimension. The states with spins 14:40 up are the first ones.
+    using SparseArrays
+    heisenberg = sum(S[j][:]'S[j + 1][:] for j in 1:12)
+    M = representation(heisenberg, hilbert_space(S, 1:13))
+    L = representation(heisenberg, hilbert_space(S, 1:40), :lazy)
+    v = randn(size(M, 1))
+    y = L * sparsevec(eachindex(v), v, size(L, 2))
+    @test nnz(y) <= length(v) && y[eachindex(v)] ≈ M * v
 end
 
 @testitem "lazy matrix_representation chunking" begin
