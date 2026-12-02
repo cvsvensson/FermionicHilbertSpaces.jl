@@ -369,15 +369,17 @@ end
 # one-dimensional character each block has rank at most one and is spanned by its column at
 # the first state of the orbit, so only that column is computed.
 function _orbit_block_basis(H, Hs, perms, weights, method, ::Type{T}; check = true, normalize = true, sparse = true, phase_factors = true) where {T}
-    states = basisstates(H)
     mapper = state_mapper(H, Hs)
-    substates = unique_split_state(first(states), mapper)
+    substates = unique_split_state(first(basisstates(H)), mapper)
     gs = [_match_perm(perm, substates) for perm in perms]
     phases = map(_permutation_phases(H, Hs, mapper, phase_factors), gs)
     onedim = _has_equal_magnitudes(weights)
     onedim && check && _check_1d_character(perms, weights)
-
-    F = float(T)
+    return _orbit_block_basis(H, mapper, gs, phases, weights, onedim, method, float(T); check, normalize)
+end
+# A function barrier: the types of `mapper` and `gs` depend on the number of factors, so they are not inferred above.
+function _orbit_block_basis(H, mapper, gs, phases, weights, onedim, method, ::Type{F}; check, normalize) where {F}
+    states = basisstates(H)
     d = length(states)
     si = Base.Fix2(state_index, H)
     owner = zeros(Int, d)

@@ -185,16 +185,19 @@ function constrain_space(space::AbstractHilbertSpace, c::SymmetryConstraint)
     # The elements are the inverses `U'` of the `U` that map each product state `s` to its image `g(s)`, so the projector
     # with the weights `conj(λ)` keeps the states with `U' * ψ == λ * ψ`, which is `ψ(g(s)) == λ * ψ(s)`.
     Q = _orbit_block_basis(space, atoms, perms, T.(conj.(λs)), _QR(), T; check = false)
-    reps = [basisstate(rowvals(Q)[first(nzrange(Q, n))], space) for n in axes(Q, 2)]
-    norms = [real(nonzeros(Q)[first(nzrange(Q, n))]) for n in axes(Q, 2)]
+    firsts = [first(nzrange(Q, n)) for n in axes(Q, 2)]
+    reps = [basisstate(rowvals(Q)[p], space) for p in firsts]
+    norms = [real(nonzeros(Q)[p]) for p in firsts]
     H = SymmetricSector(space, c, sparse(transpose(Q)), reps, norms, length(elements), false)
     space isa SectorHilbertSpace || return H
-    qn = Dict(state => q for q in quantumnumbers(space) for state in _sector_states(q, space))
+    qns = quantumnumbers(space)
+    sector_of = zeros(Int, dim(space))
+    foreach((n, q) -> sector_of[indices(q, space)] .= n, eachindex(qns), qns)
     for n in axes(Q, 2)
-        allequal(qn[basisstate(t, space)] for t in rowvals(Q)[nzrange(Q, n)]) ||
+        allequal(sector_of[rowvals(Q)[p]] for p in nzrange(Q, n)) ||
             throw(ArgumentError("The symmetry maps states between sectors of the space. Constrain to a sector it keeps first."))
     end
-    return sector_space(H, collect(basisstates(H)), s -> qn[s.state], space.constraint)
+    return sector_space(H, collect(basisstates(H)), s -> qns[sector_of[rowvals(Q)[firsts[s.index]]]], space.constraint)
 end
 
 Base.parent(H::SymmetricSector) = H.parent
