@@ -22,11 +22,11 @@ map_parent(f, H::SectorHilbertSpace) = SectorHilbertSpace(map_parent(f, H.space)
 
 function sector_space(space, states, sector_function, constraint)
     parent, members = unnest(space, states)
-    vec = members isa AbstractVector ? members : collect(members)
-    positions = groupby(i -> sector_function(vec[i]), eachindex(vec), Int)
+    members = members isa AbstractVector ? members : collect(members)
+    positions = groupby(i -> sector_function(members[i]), eachindex(members), Int)
     order = collect(Iterators.flatten(values(positions)))
     lengths = OrderedDict{keytype(positions), Int}(qn => length(p) for (qn, p) in positions)
-    return _sector_space(parent, order == eachindex(vec) ? vec : vec[order], lengths, constraint)
+    return _sector_space(parent, order == eachindex(members) ? members : members[order], lengths, constraint)
 end
 # The space of `states`, which hold the sectors in the order of `lengths`, a dictionary from each label to the size of its sector
 function _sector_space(space, states, lengths, constraint)

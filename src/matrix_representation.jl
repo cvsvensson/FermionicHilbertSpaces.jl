@@ -344,6 +344,8 @@ function __matrix_representation(op::NCAdd, bases, space::ProductSpace, repr::Un
     terms = _split_diagonals(_product_terms(op, bases, space, repr; tree_split, kwargs...), dim(space))
     return _sum_terms_matrix(terms, op.coeff, space, repr, chunking; kwargs...)
 end
+# The largest dimension of the local matrices that sum terms, and of the diagonal blocks of lazy operators
+const MAX_SUM_DIM = 2^12
 # The codes of the states of a space (see `ProductCodes`) and the index of their positions, keyed by `code + 1`. On a
 # product space the codes are all of `0:dim-1` and the position is `code + 1`. `nothing` for a space without codes.
 struct CodeCoordinates{V, I}
@@ -358,7 +360,7 @@ _position(::CodeCoordinates{<:Any, Nothing}, key) = key + 1
 _position(coords::CodeCoordinates, key) = _key_position(coords.index, key + 1)
 # The terms of `op` on the groups of `space`, as `KronTerm`s acting on the codes of its states (see `code_coordinates`).
 # Terms are summed on the range of groups from their first to their last group, or on their own groups when the matrix on
-# that range has more than `MAX_TABLE_SIZE` columns, so each sum is embedded with identities once instead of once per term.
+# that range has more than `MAX_SUM_DIM` columns, so each sum is embedded with identities once instead of once per term.
 # Terms on fewer groups join the smallest of these sums whose groups contain theirs. Terms on groups with a larger matrix,
 # and on a product space terms on groups that are not consecutive, are products of factors on single groups.
 function _product_terms(op::NCAdd, bases, space, repr::Union{EagerDenseRepr, EagerSparseRepr}; projection = false, tree_split = 10, kwargs...)
@@ -368,18 +370,18 @@ function _product_terms(op::NCAdd, bases, space, repr::Union{EagerDenseRepr, Eag
     isnothing(coords) && return terms
     # A group's matrix is built when it is no larger than the matrices the caller builds anyway. Without `projection`,
     # the matrix of a constrained group would throw for group states that the subspace does not contain.
-    tabulated(n) = dim(spaces[n]) <= max(MAX_TABLE_SIZE, dim(_input_space(space))) &&
+    tabulated(n) = dim(spaces[n]) <= max(MAX_SUM_DIM, dim(_input_space(space))) &&
         (projection || !(space isa AbstractSubspace) || !isconstrained(spaces[n]))
     symbolic = filter(p -> !all(tabulated, p.inds), terms)
     terms = filter(p -> all(tabulated, p.inds), terms)
     # The factors of the KronTerms are sparse, so the local matrices are built sparse whatever the output format
     local_repr = EagerSparseRepr{_repr_eltype(Missing, repr)}()
     support_dim(s) = prod(n -> big(dim(spaces[n])), s)
-    summable(s) = support_dim(s) <= MAX_TABLE_SIZE && !isnothing(_sum_layout(coords, spaces, s))
+    summable(s) = support_dim(s) <= MAX_SUM_DIM && !isnothing(_sum_layout(coords, spaces, s))
     by_key = Dict{Vector{Int}, Vector{Any}}()
     for prodop in terms
         hull = collect(first(prodop.inds):last(prodop.inds))
-        push!(get!(() -> [], by_key, support_dim(hull) <= MAX_TABLE_SIZE ? hull : prodop.inds), prodop)
+        push!(get!(() -> [], by_key, support_dim(hull) <= MAX_SUM_DIM ? hull : prodop.inds), prodop)
     end
     for s in sort!(collect(keys(by_key)); by = support_dim)
         targets = [t for t in keys(by_key) if t != s && s ⊆ t && summable(t)]
@@ -387,7 +389,7 @@ function _product_terms(op::NCAdd, bases, space, repr::Union{EagerDenseRepr, Eag
     end
     sums = [KronTerm(((convert(SparseMatrixCSC, _sum_matrices([_span_matrix(p, s, spaces, local_repr; projection, kwargs...) for p in ps], local_repr; tree_split)), _sum_layout(coords, spaces, s)),)) for (s, ps) in by_key if summable(s)]
     rest = reduce(vcat, [ps for (s, ps) in by_key if !summable(s)]; init = [])
-    return [sums; _kron_terms(rest, spaces, local_repr, n -> _stride(spaces, n); projection, kwargs...); symbolic]
+    return [sums; _kron_terms(rest, spaces, local_repr; projection, kwargs...); symbolic]
 end
 # Where a sum on the sorted groups `s` finds its local state in a code. `_kron_mul!` needs a stride.
 _sum_layout(coords, spaces, s) = s == first(s):last(s) ? _stride(spaces, first(s)) : code_layout(spaces, s)
@@ -401,23 +403,23 @@ function _span_matrix(prodop, span, spaces, repr; kwargs...)
     return _kron_groups(matrices, map(n -> searchsortedfirst(span, n), prodop.inds), repr)
 end
 _stride(spaces, n) = prod(m -> dim(spaces[m]), 1:(n - 1); init = 1)
-# The products `prodops` as `KronTerm`s whose factor on group `n` has the layout `layout(n)`. Products that differ
-# only in their factor on the first group are one term.
-function _kron_terms(prodops, spaces, repr, layout; kwargs...)
+# The products `prodops` as `KronTerm`s with a factor per group. Products that differ only in their factor on the first
+# group are one term.
+function _kron_terms(prodops, spaces, repr; kwargs...)
     products = OrderedDict{Any, Vector{Any}}()
     for p in prodops
         push!(get!(() -> [], products, (p.inds, map(op -> op.factors, Base.tail(p.ops)))), p)
     end
-    return [_kron_term(ps, spaces, repr, layout; kwargs...) for ps in values(products)]
+    return [_kron_term(ps, spaces, repr; kwargs...) for ps in values(products)]
 end
 # The sum of the products `prodops`, which differ only in their factor on the first group
-function _kron_term(prodops, spaces, repr, layout; kwargs...)
+function _kron_term(prodops, spaces, repr; kwargs...)
     matrix(op, n) = _term_matrix_representation(op, spaces[n], repr, NoChunking(); kwargs...)
     p = first(prodops)
     inds = Tuple(p.inds)
     A1 = sum(q -> prod(op -> op.coeff, Base.tail(q.ops); init = true) * matrix(first(q.ops), first(inds)), prodops)
     rest = map((op, n) -> matrix(NCMul(one(op.coeff), op.factors), n), Base.tail(p.ops), Base.tail(inds))
-    factors = map((A, n) -> (convert(SparseMatrixCSC, A), layout(n)), (A1, rest...), inds)
+    factors = map((A, n) -> (convert(SparseMatrixCSC, A), _stride(spaces, n)), (A1, rest...), inds)
     T = mapreduce(eltype ∘ first, promote_type, factors)
     return KronTerm(map(((A, r),) -> (convert(SparseMatrixCSC{T, Int}, A), r), factors))
 end

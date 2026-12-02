@@ -48,7 +48,7 @@ end
 lazy_precomputation(op, space; _...) = precomputation_before_operator_application(op, space)
 function lazy_precomputation(op::NCAdd, space; projection)
     bases = group_ids(space)
-    terms = length(bases) == 1 ? NCterms(op) : _split_diagonals(_product_terms(op, bases, space, EagerSparseRepr(); projection), MAX_TABLE_SIZE)
+    terms = length(bases) == 1 ? NCterms(op) : _split_diagonals(_product_terms(op, bases, space, EagerSparseRepr(); projection), MAX_SUM_DIM)
     return _precomputed_terms(terms, space)
 end
 
