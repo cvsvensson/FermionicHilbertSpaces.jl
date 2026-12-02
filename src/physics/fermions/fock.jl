@@ -17,22 +17,29 @@ Base.isless(f1::FockNumber, f2::FockNumber) = f1.f < f2.f
 Base.show(io::IO, f::FockNumber) = print(io, "FockNumber(", f.f, ")")
 
 """
-    default_fock_representation(N)
+    code_type(bits)
 
-The integer type for Fock states of `N` modes: `UInt64` below 63 modes, so that `2^N` fits in
-an `Int`, otherwise the smallest of `UInt128` to `UInt8192` with more than `N` bits, or `BigInt`.
+The integer type of codes of `bits` bits and of their count `2^bits`: `Int` below 63 bits, otherwise the smallest of
+`UInt128` to `UInt8192` with more than `bits` bits, or `BigInt`.
 """
-function default_fock_representation(N)
-    N < 63 && return UInt64
-    N < 128 && return UInt128
-    N < 256 && return UInt256
-    N < 512 && return UInt512
-    N < 1024 && return UInt1024
-    N < 2048 && return UInt2048
-    N < 4096 && return UInt4096
-    N < 8192 && return UInt8192
+function code_type(bits)
+    bits < 63 && return Int
+    bits < 128 && return UInt128
+    bits < 256 && return UInt256
+    bits < 512 && return UInt512
+    bits < 1024 && return UInt1024
+    bits < 2048 && return UInt2048
+    bits < 4096 && return UInt4096
+    bits < 8192 && return UInt8192
     return BigInt
 end
+"""
+    default_fock_representation(N)
+
+The integer type for Fock states of `N` modes: `UInt64` below 63 modes, so that `2^N` fits in an `Int`, otherwise
+`code_type(N)`.
+"""
+default_fock_representation(N) = N < 63 ? UInt64 : code_type(N)
 default_fock_representation(::Val{N}) where N = default_fock_representation(N)
 
 """
