@@ -116,6 +116,8 @@ end
 ProductCodes(parent::_ProductSpace{B}, codes) where {B} = ProductCodes{B, typeof(parent), typeof(codes)}(parent, codes)
 Base.size(states::ProductCodes) = size(states.codes)
 Base.@propagate_inbounds Base.getindex(states::ProductCodes, i::Int) = _product_basisstate(states.codes[i], states.parent)
+Base.IndexStyle(::Type{<:ProductCodes}) = IndexLinear()
+Base.filter(f, states::ProductCodes) = ProductCodes(states.parent, filter(code -> f(_product_basisstate(code, states.parent)), states.codes))
 function _state_index(state::ProductState, H::_ProductSpace)
     inds = _factor_indices(state, H)
     # `all` on a tuple of one type keeps the tuple in memory, which on a GPU is slow local memory

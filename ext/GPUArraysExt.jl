@@ -93,12 +93,16 @@ function Adapt.adapt_structure(to::DeviceAdaptor, H::ProductSpace{B}) where {B}
     factors = adapt(to, H.factors)
     return DeviceProductSpace{B, typeof(factors), typeof(H.lininds), typeof(H.cartinds)}(factors, H.lininds, H.cartinds)
 end
-Adapt.adapt_structure(to::DeviceAdaptor, H::AbstractSubspace) =
-    ConstrainedSpace(adapt(to, parent(H)), adapt(to, subspace_states(H)), adapt(to, _sorted_index(subspace_index(H))))
+function Adapt.adapt_structure(to::DeviceAdaptor, H::AbstractSubspace)
+    P = adapt(to, parent(H))
+    return ConstrainedSpace(P, _on_parent(adapt(to, subspace_states(H)), P), adapt(to, _sorted_index(subspace_index(H))))
+end
+_on_parent(states, P) = states
+_on_parent(states::ProductCodes, P) = ProductCodes(P, states.codes)
 # Limited to device copies, whose arrays the backend's own adaptor must reach
 Adapt.adapt_structure(to, H::ConstrainedSpace{<:Any, <:Any, <:Union{AbstractGPUArray, ProductCodes{<:Any, <:Any, <:AbstractGPUArray}}}) =
     ConstrainedSpace(H.parent, adapt(to, H.states), adapt(to, H.index))
-Adapt.adapt_structure(to, states::ProductCodes) = ProductCodes(adapt(to, states.parent), adapt(to, states.codes))
+Adapt.adapt_structure(to, states::ProductCodes) = ProductCodes(states.parent, adapt(to, states.codes))
 # The device copy of a table index drops its unused dictionary, which has no device version.
 Adapt.adapt_structure(to, index::RootKeyedIndex) = isempty(index.table) ? index : RootKeyedIndex(adapt(to, index.table), nothing)
 _key_position(index::RootKeyedIndex{<:Any, Nothing}, k) = iszero(k) ? 0 : Int(index.table[k])

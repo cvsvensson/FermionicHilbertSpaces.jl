@@ -59,10 +59,12 @@ function constrain_states(space, constraint, states, unchecked = nothing, labels
     if supports_sector_grouping(constraint) && supports_filtering(constraint)
         return sector_space(space, states, sector_function(constraint, space), constraint)
     elseif supports_filtering(unchecked)
-        return ConstrainedSpace(space, collect(Iterators.filter(filter_function(unchecked, space), states)); constraint)
+        return ConstrainedSpace(space, _filter_states(filter_function(unchecked, space), states); constraint)
     end
     return ConstrainedSpace(space, states; constraint)
 end
+_filter_states(f, states) = collect(Iterators.filter(f, states))
+_filter_states(f, states::AbstractVector) = filter(f, states)
 sector_labels(space) = missing
 sector_labels(space::SectorHilbertSpace) = something(space.constraint, missing)
 # The factors of `constraint` that the branch pruning of `generate_states` does not enforce.

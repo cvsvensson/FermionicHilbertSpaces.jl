@@ -472,6 +472,11 @@ end
     @test_throws ArgumentError representation(leaving, H)
     @test_throws ArgumentError representation(leaving, H, :lazy) * ones(dim(H))
 
+    # Terms on groups whose matrix is too large to be summed
+    @bosons b
+    Hb = tensor_product(hilbert_space(b[1], 70), hilbert_space(b[2], 70); constraint = NumberConservation(60))
+    @test agrees(b[1]' * b[2] + hc + b[1]' * b[1], Hb; projection = false)
+
     Hlr, _, _, left, right = open_system(hilbert_space(S, 1:3, sum(S[k][:z] for k in 1:3) => 1 // 2))
     ham = sum(S[k][:+] * S[k + 1][:-] + hc for k in 1:2) + 0.3 * S[1][:z]
     @test agrees(-1im * (left(ham) - right(ham)) + sum(dissipator(S[k][:z]) for k in 1:3), Hlr; projection = false)
