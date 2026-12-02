@@ -257,7 +257,7 @@ _basis_vectors(H::EigenbasisSpace) = H.vectors
     hub = sum(1.1 * c[1, σ]'c[2, σ] + hc for σ in (:↑, :↓)) + 2.0 * sum(c[i, :↑]'c[i, :↑] * c[i, :↓]'c[i, :↓] for i in 1:2)
     Ehub = eigenbasis(hub, hilbert_space(c, [(i, σ) for i in 1:2 for σ in (:↑, :↓)], NumberConservation()))
     s2, en = real(diag(representation(spin2, parent(Ehub), Matrix))), energies(parent(Ehub))
-    e0 = en[abs.(s2) .< 1e-8]
+    e0 = en[abs.(s2) .< 1.0e-8]
     @test eigvals(Hermitian(representation(hub + g[1]'g[1], tensor_product(Ehub, Hg; constraint = spin2 => 0), Matrix))) ≈ sort([e0; e0 .+ 1])
     El, Er, left, right = open_system(Ehub)[2:5]
     Ed = tensor_product((El, Er); constraint = left(spin2) - right(spin2) => 0)
