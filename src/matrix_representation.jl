@@ -420,19 +420,30 @@ end
 mat_eltype(term::KronTerm) = eltype(first(first(term.factors)))
 precomputation_before_operator_application(::KronTerm, ::AbstractHilbertSpace) = nothing
 function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, space::AbstractHilbertSpace, precomp, input_inds, col_offset; kwargs...)
-    return _foldl_columns(accumulator, term.factors, input_inds) do accumulator, j, digits
-        _push_kron_entries!(accumulator, term.factors, digits, j - 1, true, j - col_offset)
-    end
+    coords = product_coordinates(space)
+    column = @inline (acc, j, key, digits) -> _push_kron_entries!(acc, coords, term.factors, digits, key, key, true, j, j - col_offset)
+    return _foldl_columns(column, accumulator, coords, term.factors, input_inds)
 end
 _nentries(term::KronTerm, incols) =
-    _foldl_columns((n, _, digits) -> n + prod(map(((A, _), c) -> length(nzrange(A, c + 1)), term.factors, digits)), 0, term.factors, incols)
+    _foldl_columns((n, _, _, digits) -> n + prod(map(((A, _), c) -> length(nzrange(A, c + 1)), term.factors, digits)), 0, ProductCoordinates(), term.factors, incols)
 _total_nentries(term::KronTerm, N) = prod(map(((A, _),) -> nnz(A), term.factors)) * div(N, prod(map(((A, _),) -> size(A, 2), term.factors)))
-# `acc = f(acc, j, digits)` for the columns `j` in `incols`, where column `j` of the term draws on column
-# `digits[k] + 1` of factor k. The digits are counted up instead of divided out of `j`, as divisions dominate the loop.
-function _foldl_columns(f, acc, factors, incols)
+"""
+    product_coordinates(space)
+
+How the positions of the basis states of `space` follow from their codes in a product of groups (see `ProductCodes`):
+`ProductCoordinates()` for a product space, where the position is the code plus one, and `nothing` without codes.
+"""
+product_coordinates(space) = nothing
+product_coordinates(::ProductSpace) = ProductCoordinates()
+struct ProductCoordinates end
+_position(::ProductCoordinates, key) = key + 1
+
+# `acc = f(acc, j, key, digits)` for the columns `j` in `incols`, with codes `key`, where column `j` of the term draws on
+# column `digits[k] + 1` of factor k. The digits are counted up instead of divided out of `j`, as divisions dominate the loop.
+function _foldl_columns(f, acc, ::ProductCoordinates, factors, incols)
     counters = map(((A, r),) -> (rem(first(incols) - 1, r), rem(div(first(incols) - 1, r), size(A, 2))), factors)
     for j in incols
-        acc = f(acc, j, map(last, counters))
+        acc = f(acc, j, j - 1, map(last, counters))
         counters = map(factors, counters) do (A, r), (q, c)
             q + 1 < r && return (q + 1, c)
             return (0, c + 1 == size(A, 2) ? 0 : c + 1)
@@ -440,12 +451,16 @@ function _foldl_columns(f, acc, factors, incols)
     end
     return acc
 end
-_push_kron_entries!(accumulator, ::Tuple{}, ::Tuple{}, row, amp, col) = (push_inds_amps!(accumulator, row + 1, col, amp); accumulator)
-function _push_kron_entries!(accumulator, factors, digits, row, amp, col)
+# Pushes the entries of column `j`, with code `key0`, stored at column `col`. An entry whose code `key` is `key0` is in row `j`.
+@inline function _push_kron_entries!(accumulator, coords, ::Tuple{}, ::Tuple{}, key, key0, amp, j, col)
+    push_inds_amps!(accumulator, key == key0 ? j : _position(coords, key), col, amp)
+    return accumulator
+end
+@inline function _push_kron_entries!(accumulator, coords, factors, digits, key, key0, amp, j, col)
     (A, r), c = first(factors), first(digits)
     rows, vals = rowvals(A), nonzeros(A)
     for p in nzrange(A, c + 1)
-        _push_kron_entries!(accumulator, Base.tail(factors), Base.tail(digits), row + (rows[p] - 1 - c) * r, amp * vals[p], col)
+        _push_kron_entries!(accumulator, coords, Base.tail(factors), Base.tail(digits), key + (rows[p] - 1 - c) * r, key0, amp * vals[p], j, col)
     end
     return accumulator
 end
