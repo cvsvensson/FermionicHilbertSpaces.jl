@@ -157,7 +157,7 @@ end
         state = basisstate(inind, space)
         newstate, amp = _apply_local_operators(op, state, space, precomp)
         if !iszero(amp)
-            outind = state_index(newstate, space)
+            outind = newstate == state ? inind : state_index(newstate, space)
             if !_skip_outside(outind, projection, newstate, state, space)
                 push_inds_amps!(accumulator, outind, inind - col_offset, amp)
             end
@@ -344,15 +344,15 @@ function _matrix_representation(op::NCAdd, bases, space, repr, chunking; kwargs.
     __matrix_representation(op, bases, space, repr, chunking; kwargs...)
 end
 function __matrix_representation(op::NCAdd, bases, space::ProductSpace, repr::Union{EagerDenseRepr, EagerSparseRepr}, chunking; tree_split = 10, kwargs...)
-    return _sum_terms_matrix(_product_terms(op, bases, space, repr; tree_split, kwargs...), op.coeff, space, repr, chunking; kwargs...)
+    terms = _split_diagonals(_product_terms(op, bases, space, repr; tree_split, kwargs...), dim(space))
+    return _sum_terms_matrix(terms, op.coeff, space, repr, chunking; kwargs...)
 end
 # The terms of `op` on the groups of `space`, as `KronTerm`s.
 # Terms acting on the same range of groups are summed on those groups, so each sum is embedded with identities once
 # instead of once per term. Terms on a single group join those on it and a neighbour, if any, since their sum is still
 # small. Joining larger ranges can make the summed matrices much larger than the terms. Terms acting on all groups are
 # not summed, as that would build full-size matrices, but those that differ only on their first group are one term
-# with the sum of their factors on that group. The diagonals of the sums are added into one term, since the entries
-# that several sums share are mostly on the diagonal.
+# with the sum of their factors on that group.
 function _product_terms(op::NCAdd, bases, space::ProductSpace, repr::Union{EagerDenseRepr, EagerSparseRepr}; tree_split = 10, kwargs...)
     spaces = groups(space)
     # The factors of the KronTerms are sparse, so the local matrices are built sparse whatever the output format
@@ -373,8 +373,8 @@ function _product_terms(op::NCAdd, bases, space::ProductSpace, repr::Union{Eager
     span_matrices(span, prodops) = length(span) == 1 && _acts_by_matrix(spaces[only(span)]) ?
         _root_matrices(sum(p -> NCAdd(only(p.ops)), prodops), spaces[only(span)], local_repr; kwargs...) :
         [_span_matrix(p, span, spaces, local_repr; kwargs...) for p in prodops]
-    sums = [(convert(SparseMatrixCSC, _sum_matrices(span_matrices(span, prodops), local_repr; tree_split)), _stride(spaces, first(span))) for (span, prodops) in by_span if span != eachindex(spaces)]
-    return [_split_diagonals(sums, dim(space)); [_kron_term(ps, spaces, local_repr; kwargs...) for ps in values(products)]]
+    sums = [KronTerm(((convert(SparseMatrixCSC, _sum_matrices(span_matrices(span, prodops), local_repr; tree_split)), _stride(spaces, first(span))),)) for (span, prodops) in by_span if span != eachindex(spaces)]
+    return [sums; [_kron_term(ps, spaces, local_repr; kwargs...) for ps in values(products)]]
 end
 function _span_matrix(prodop, span, spaces, repr; kwargs...)
     matrices = map(span) do n
@@ -395,14 +395,27 @@ function _kron_term(prodops, spaces, repr; kwargs...)
     T = mapreduce(eltype ∘ first, promote_type, factors)
     return KronTerm(map(((A, r),) -> (convert(SparseMatrixCSC{T, Int}, A), r), factors))
 end
-# The terms of the off-diagonal parts of the pairs `(A, r)` as in `KronTerm`, and one term of the sum of their diagonals
-function _split_diagonals(sums, N)
-    isempty(sums) && return []
-    diagonal = zeros(mapreduce(eltype ∘ first, promote_type, sums), N)
+# `terms` with the diagonals of the terms with one factor added into diagonal terms on ranges of groups, since the
+# entries that several such terms share are mostly on the diagonal. A range grows while its dimension stays at most
+# `maxdim`, so neighbouring terms share one diagonal.
+function _split_diagonals(terms, maxdim)
+    sums = sort!([only(t.factors) for t in terms if t isa KronTerm{<:Tuple{Any}}]; by = last)
+    isempty(sums) && return terms
+    T = mapreduce(eltype ∘ first, promote_type, sums)
+    diagonals = Tuple{Vector{T}, Int}[]
     for (A, r) in sums
-        reshape(diagonal, r, size(A, 1), :) .+= transpose(Vector(diag(A)))
+        n = r * size(A, 1)
+        iszero(n) && continue
+        (isempty(diagonals) || n ÷ last(diagonals[end]) > maxdim) && push!(diagonals, (zeros(T, size(A, 1)), r))
+        d, s = diagonals[end]
+        if length(d) * s < n
+            d = repeat(d, n ÷ (length(d) * s))
+            diagonals[end] = (d, s)
+        end
+        reshape(d, r ÷ s, size(A, 1), :) .+= transpose(Vector(diag(A)))
     end
-    return [[KronTerm(((A - Diagonal(diag(A)), r),)) for (A, r) in sums]; KronTerm(((sparse(Diagonal(diagonal)), 1),))]
+    rest = filter(t -> !(t isa KronTerm{<:Tuple{Any}}), terms)
+    return [[KronTerm(((A - Diagonal(diag(A)), r),)) for (A, r) in sums]; [KronTerm(((sparse(Diagonal(d)), s),)) for (d, s) in diagonals]; rest]
 end
 # The term kron(…, A_2, I, A_1, I) of a sum, with identities on the groups that no factor acts on. Each pair `(A, r)` in
 # the tuple `factors` is a square matrix on one group or a range of groups, and the product `r` of the dimensions of the
