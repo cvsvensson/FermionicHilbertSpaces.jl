@@ -17,7 +17,7 @@ ConstrainedSpace(::AbstractSubspace, states, index) = throw(nested_subspace_erro
 pack_states(parent, states) = states
 function pack_states(parent::ProductSpace, states)
     states isa ProductCodes && states.parent === parent && return states
-    (isnothing(parent.lininds) || !all(s -> s isa statetype(parent), states)) && return states
+    (!_has_codes(parent) || !all(s -> s isa statetype(parent), states)) && return states
     codes = Int[state_index(s, parent) - 1 for s in states]
     return any(<(0), codes) ? states : ProductCodes(parent, codes)
 end

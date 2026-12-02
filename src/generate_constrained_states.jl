@@ -48,9 +48,13 @@ Uses backtracking with pruning via `valid_branch`.
 `partial_processor(partial_state, depth, spaces)` is called whenever a branch is accepted.
 `process_result(full_state, spaces)` can transform each completed state before storing it.
 """
-function generate_states(spaces, constraint, full_space::AbstractHilbertSpace{B}; kwargs...) where B
+function generate_states(spaces, constraint, full_space::AbstractHilbertSpace{B}; partial_processor = nothing) where {B}
     strides = code_strides(full_space, spaces)
-    isnothing(strides) || return ProductCodes(full_space, generate_states(spaces, constraint, Int; strides, kwargs...))
+    if !isnothing(strides)
+        codes = Int[]
+        generate!((_, code) -> push!(codes, code), spaces, constraint, partial_processor, strides)
+        return ProductCodes(full_space, codes)
+    end
     mapper = state_mapper(full_space, spaces)
     process_result = (state, spaces) -> only(first(combine_states(state, mapper)))
     valid_final_state = if isconstrained(full_space)
@@ -58,45 +62,41 @@ function generate_states(spaces, constraint, full_space::AbstractHilbertSpace{B}
     else
         state -> true
     end
-    generate_states(spaces, constraint, B; process_result, valid_final_state, kwargs...)
+    generate_states(spaces, constraint, B; process_result, valid_final_state, partial_processor)
 end
 # The place value of each of `spaces` in the codes of `full_space` (see `ProductCodes`), if each is a group of it.
 code_strides(full_space, spaces) = nothing
 function code_strides(full_space::ProductSpace, spaces)
-    isnothing(full_space.lininds) && return nothing
+    _has_codes(full_space) || return nothing
     positions = map(space -> findfirst(==(space), groups(full_space)), spaces)
     any(isnothing, positions) && return nothing
     return [_stride(groups(full_space), n) for n in positions]
 end
 default_process_result(state, spaces) = copy(state)
-# With `strides`, the results are the codes of the states, accumulated from the positions of their substates.
-function generate_states(spaces, _constraint, ::Type{B} = Any; partial_processor = nothing, process_result = default_process_result, valid_final_state = state -> true, strides = nothing) where {B}
-    constraint = branch_constraint(_constraint, spaces)
-    all_statetypes = statetype.(spaces)
-    partial = Vector{Union{all_statetypes...}}(undef, length(spaces))
+function generate_states(spaces, constraint, ::Type{B} = Any; partial_processor = nothing, process_result = default_process_result, valid_final_state = state -> true) where {B}
     results = B[]
-    backtrack!(results, partial, spaces, 1, constraint, partial_processor, process_result, valid_final_state, strides, 0)
+    emit = (partial, _) -> (state = process_result(partial, spaces); valid_final_state(state) && push!(results, state))
+    generate!(emit, spaces, constraint, partial_processor, zeros(Int, length(spaces)))
     return results
 end
+# Calls `emit(partial, code)` for each accepted state, where `code` sums `(i - 1) * strides[depth]` over the positions
+# `i` of its substates.
+function generate!(emit, spaces, constraint, partial_processor, strides)
+    partial = Vector{Union{statetype.(spaces)...}}(undef, length(spaces))
+    backtrack!(emit, partial, spaces, 1, branch_constraint(constraint, spaces), partial_processor, strides, 0)
+    return nothing
+end
 
-function backtrack!(results, partial, spaces, depth, constraint, partial_processor, process_result, valid_final_state, strides, code)
-    n = length(spaces)
-    if depth > n
-        # All spaces assigned, add to results
-        state = isnothing(strides) ? process_result(partial, spaces) : code
-        if valid_final_state(state)
-            push!(results, state)
-        end
+function backtrack!(emit, partial, spaces, depth, constraint, partial_processor, strides, code)
+    if depth > length(spaces)
+        emit(partial, code)
         return
     end
-
     for (i, state) in enumerate(basisstates(spaces[depth]))
         partial[depth] = state
-        # Check if this branch is worth exploring
         if valid_branch(constraint, partial, depth, spaces)
             process_partial(partial_processor, partial, depth, spaces)
-            next = isnothing(strides) ? code : code + (i - 1) * strides[depth]
-            backtrack!(results, partial, spaces, depth + 1, constraint, partial_processor, process_result, valid_final_state, strides, next)
+            backtrack!(emit, partial, spaces, depth + 1, constraint, partial_processor, strides, code + (i - 1) * strides[depth])
         end
     end
 end

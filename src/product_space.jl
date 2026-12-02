@@ -131,7 +131,9 @@ function _factor_indices(state::ProductState, H::_ProductSpace)
 end
 # The last factor varies slowest in the order of `H`
 order_key(state::ProductState, H::ProductSpace) = reverse(_factor_indices(state, H))
-has_arithmetic_state_index(H::ProductSpace) = all(has_arithmetic_state_index, H.factors) && !isnothing(H.lininds)
+has_arithmetic_state_index(H::ProductSpace) = all(has_arithmetic_state_index, H.factors) && _has_codes(H)
+# Whether the states have `Int` codes (see `ProductCodes`), which holds when `dim(H)` fits in an `Int`
+_has_codes(H::ProductSpace) = !isnothing(H.lininds)
 
 particle_number(state::ProductState) = sum(particle_number, atomic_factors(state))
 
