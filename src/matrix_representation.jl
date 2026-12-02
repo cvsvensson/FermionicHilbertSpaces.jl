@@ -389,17 +389,26 @@ function _kron_term(prodops, spaces, repr; kwargs...)
     T = mapreduce(eltype ∘ first, promote_type, factors)
     return KronTerm(map(((A, r),) -> (convert(SparseMatrixCSC{T, Int}, A), r), factors))
 end
-# `terms` with the diagonals of the terms with one factor added into one term on the `N` states, since the entries that
-# several such terms share are mostly on the diagonal.
-function _split_diagonals(terms, N)
-    sums = [only(t.factors) for t in terms if t.factors isa Tuple{Any}]
+# `terms` with the diagonals of the terms with one factor added into diagonal terms on ranges of groups, since the
+# entries that several such terms share are mostly on the diagonal. A range grows while its dimension stays at most
+# `maxdim`, so neighbouring terms share one diagonal.
+function _split_diagonals(terms, maxdim)
+    sums = sort!([only(t.factors) for t in terms if t isa KronTerm{<:Tuple{Any}}]; by = last)
     isempty(sums) && return terms
-    diagonal = zeros(mapreduce(eltype ∘ first, promote_type, sums), N)
+    T = mapreduce(eltype ∘ first, promote_type, sums)
+    diagonals = Tuple{Vector{T}, Int}[]
     for (A, r) in sums
-        reshape(diagonal, r, size(A, 1), :) .+= transpose(Vector(diag(A)))
+        n = r * size(A, 1)
+        (isempty(diagonals) || n ÷ last(diagonals[end]) > maxdim) && push!(diagonals, (zeros(T, size(A, 1)), r))
+        d, s = diagonals[end]
+        if length(d) * s < n
+            d = repeat(d, n ÷ (length(d) * s))
+            diagonals[end] = (d, s)
+        end
+        reshape(d, r ÷ s, size(A, 1), :) .+= transpose(Vector(diag(A)))
     end
-    rest = filter(t -> !(t.factors isa Tuple{Any}), terms)
-    return [[KronTerm(((A - Diagonal(diag(A)), r),)) for (A, r) in sums]; KronTerm(((sparse(Diagonal(diagonal)), 1),)); rest]
+    rest = filter(t -> !(t isa KronTerm{<:Tuple{Any}}), terms)
+    return [[KronTerm(((A - Diagonal(diag(A)), r),)) for (A, r) in sums]; [KronTerm(((sparse(Diagonal(d)), s),)) for (d, s) in diagonals]; rest]
 end
 # The term kron(…, A_2, I, A_1, I) of a sum, with identities on the groups that no factor acts on. Each pair `(A, r)` in
 # the tuple `factors` is a square matrix on one group or a range of groups, and the product `r` of the dimensions of the
