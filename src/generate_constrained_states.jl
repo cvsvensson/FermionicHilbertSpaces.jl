@@ -62,7 +62,7 @@ function generate_states(spaces, constraint, full_space::AbstractHilbertSpace{B}
     else
         state -> true
     end
-    generate_states(spaces, constraint, B; process_result, valid_final_state, partial_processor)
+    return generate_states(spaces, constraint, B; process_result, valid_final_state, partial_processor)
 end
 # The place value of each of `spaces` in the codes of `full_space` (see `ProductCodes`), if each is a group of it.
 code_strides(full_space, spaces) = nothing

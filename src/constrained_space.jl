@@ -8,9 +8,9 @@ end
 function ConstrainedSpace(space, states; constraint = NoConstraint())
     parent, members = unnest(space, states)
     stored = pack_states(parent, _stored_states(members))
-    ConstrainedSpace(parent, stored, build_subspace_index(constraint, parent, _decoded(parent, stored)))
+    return ConstrainedSpace(parent, stored, build_subspace_index(constraint, parent, _decoded(parent, stored)))
 end
-ConstrainedSpace(space::H, states::S, index) where {H,S} = ConstrainedSpace{eltype(_decoded(space, states)),H,S,typeof(index)}(space, states, index)
+ConstrainedSpace(space::H, states::S, index) where {H, S} = ConstrainedSpace{eltype(_decoded(space, states)), H, S, typeof(index)}(space, states, index)
 ConstrainedSpace(::AbstractSubspace, states, index) = throw(nested_subspace_error())
 
 # A subspace of a product space with `Int` codes stores the codes of its states, and decodes them on access.
