@@ -617,8 +617,8 @@ end
 function representation(op, space::Union{AbstractHilbertSpace,Axes}, repr=EagerSparseRepr(); kwargs...)
     space isa Axes && _operator_axes(space)
     type = _operator_type(op)
-    if type == :kets || type == :bras
-        space isa Axes && throw(ArgumentError("A ket or bra has one axis, as in `representation(state, Axes(H))` or `representation(state, H)`."))
+    if type in (:kets, :bras, :mixed)
+        space isa Axes && throw(type == :mixed ? _mixed_error(op) : ArgumentError("A ket or bra has one axis, as in `representation(state, Axes(H))` or `representation(state, H)`."))
         return _vector_representation(op, space, _vector_format(repr), type; kwargs...)
     elseif type == :ketbras
         _repr = _matrix_format(repr)
@@ -626,9 +626,6 @@ function representation(op, space::Union{AbstractHilbertSpace,Axes}, repr=EagerS
             return _zero_matrix(space, _repr, _repr_eltype(mat_eltype(op), _repr))
         end
         return matrix_representation(op, space, repr; kwargs...)
-    elseif type == :mixed
-        space isa Axes && throw(_mixed_error(op))
-        return _vector_representation(op, space, _vector_format(repr), type; kwargs...)
     else
         return matrix_representation(op, space, repr; kwargs...)
     end

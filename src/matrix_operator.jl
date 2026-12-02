@@ -99,6 +99,7 @@ end
     A = MatrixOperator(M, H)
     @test representation(A, H) ≈ M
     @test representation(A * f[1], H) ≈ M * representation(f[1], H)
+    @test representation(A + f[2]'f[2], H) ≈ M + representation(f[2]'f[2], H)
     # In an eigenbasis of its space, the matrix is rotated like other operators
     EH = eigenbasis(f[1]'f[1] + 0.5 * (f[1]'f[2] + hc), H)
     @test representation(A * f[1], EH) ≈ eigenvectors(EH)' * M * representation(f[1], H) * eigenvectors(EH)

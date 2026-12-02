@@ -713,7 +713,7 @@ _change_basis!(out, m, Us) = copyto!(out, _change_basis(m, Us))
 # partial isometry, which keeps `m` when undone.
 _stays_inside(m, axis, U) = false
 _stays_inside(m::AbstractVecOrMat, axis, U::AbstractMatrix{<:Union{AbstractFloat, Complex{<:AbstractFloat}}}) =
-    norm(m - (axis == 1 ? U' * (U * m) : (m * U') * U)) <= sqrt(eps(real(eltype(U)))) * norm(m)
+    norm(m - (axis == 1 ? U' * (U * m) : (m * U') * U)) <= 100 * eps(real(eltype(U))) * size(U, 2) * norm(m)
 # Whether `m` is nonzero on any of the indices `js` along `axis`
 _has_support_on(m, axis, js) = !iszero(selectdim(m, axis, js))
 _has_support_on(m::AbstractSparseArray, axis, js) = _copied_support_on(m, axis, js)

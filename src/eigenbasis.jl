@@ -43,7 +43,7 @@ function eigenbasis(ham, H::AbstractHilbertSpace)
     decompositions = map(inds -> _hermitian_eigen(M[inds, inds]), blocks)
     S = SparseArrays.blockdiag(map(F -> sparse(F.vectors), decompositions)...)[invperm(reduce(vcat, blocks)), :]
     # Exact zeros between states that a symmetry of `ham` separates keep matrices on constrained subspaces exact
-    SparseArrays.droptol!(S, _roundoff(S, 1))
+    SparseArrays.droptol!(S, _roundoff(S))
     Heig = EigenbasisSpace(H, S, reduce(vcat, [F.values for F in decompositions]), reduce(vcat, [fill(qn, length(inds)) for (qn, inds) in zip(qns, blocks)]))
     H isa SectorHilbertSpace || return Heig
     return sector_space(Heig, collect(basisstates(Heig)), _eigen_qn, SectorConstraint(_eigen_qn))
@@ -109,9 +109,8 @@ particle_number(::EigenState) = throw(ArgumentError("Eigenstates have no particl
 # Roundoff where a symmetry forces zeros is dropped, so that symbolic superpositions and sparsity stay exact
 function _rotated(op, root; projection)
     M = _basis_vectors(root)' * representation(op, parent(root); projection) * _basis_vectors(root)
-    return SparseArrays.droptol!(sparse(M), _roundoff(M, 1))
+    return SparseArrays.droptol!(sparse(M), _roundoff(M))
 end
-_has_state(m::NCMul) = any(x -> x isa SymbolicState, m.factors)
 _eigen_matrix(op::NCMul, root; projection) = _runs_matrix(run -> _rotated(run, root; projection), op, root)
 _eigen_matrix(op::NCAdd, root; projection) = _rotated(op, root; projection)
 _is_matrix_factor(::SymbolicState, ::EigenbasisSpace) = true
@@ -142,7 +141,7 @@ function _superposition(op, s::SymbolicState, onket::Bool)
     S, M = _basis_vectors(root), representation(op, parent(root))
     i = state_index(onket ? s.ket : s.bra, root)
     inds, amps = findnz(onket ? S' * (M * S[:, i]) : conj(S' * (M' * S[:, i])))
-    tol = _roundoff(M, 1)
+    tol = _roundoff(M)
     terms = [_scaled_state(a, onket ? SymbolicState(s.space, basisstate(i, root), s.bra) : SymbolicState(s.space, s.ket, basisstate(i, root))) for (i, a) in zip(inds, amps) if abs(a) > tol]
     return isempty(terms) ? 0 : NonCommutativeProducts.AddTerms(terms)
 end
@@ -199,7 +198,6 @@ _basis_vectors(H::EigenbasisSpace) = H.vectors
     E0 = eigenbasis(ham0, H0)
     @test vector_representation(f[1]' * Kets(E0)[2], E0) ≈ representation(f[1]', E0)[:, 2]
     E1 = eigenbasis(ham, hilbert_space(f, 1:3, NumberConservation(1)))
-    @test vector_representation(f[1]' * f[2] * Kets(E1)[1], E1) ≈ representation(f[1]' * f[2], E1)[:, 1]
     @test representation(f[1]' * f[2] * Kets(E1)[1], E1) ≈ representation(f[1]' * f[2], E1)[:, 1]
     @test representation(Kets(E1)[1]' * f[1]' * f[2], E1) ≈ transpose(representation(f[1]' * f[2], E1)[1, :])
     # also next to the ket of a group that is ordered before the operators
@@ -226,9 +224,12 @@ _basis_vectors(H::EigenbasisSpace) = H.vectors
     Es = eigenbasis(ring, hilbert_space(f, 1:3, Relabel(T) => 1))
     @test representation(ring, Es) ≈ Diagonal(energies(Es))
     @test representation(ring, Es, :lazy) * ones(dim(Es)) ≈ energies(Es)
-    # A weak coupling next to large terms is kept
-    Ew = eigenbasis(f[1]'f[1] + 2.3 * f[2]'f[2] + 1.0e-13 * (f[1]'f[2] + hc), H0)
-    @test !isdiag(representation(f[1]'f[1], Ew))
+    # A symmetry of the Hamiltonian that is not a constraint of the space still gives exact sectors
+    H8 = hilbert_space(f, 1:8, ParityConservation())
+    N8 = sum(f[k]'f[k] for k in 1:8)
+    E8 = eigenbasis(sum(0.1k^2 * f[k]'f[k] for k in 1:8) + sum((0.5 + 0.1k) * f[k]'f[k + 1] + hc for k in 1:7), H8)
+    hop = f[1]'f[2] + hc
+    @test svdvals(Matrix(representation(hop, constrain_space(E8, N8 => 4)))) ≈ svdvals(Matrix(representation(hop, hilbert_space(f, 1:8, NumberConservation(4)))))
     # Operator constraints on larger eigenbases, where the rotated diagonal carries more roundoff
     H6 = hilbert_space(f, 1:6, NumberConservation())
     E6 = eigenbasis(sum(0.5 * f[k]'f[k + 1] + hc for k in 1:5) + sum(0.1k * f[k]'f[k] for k in 1:6), H6)

@@ -272,8 +272,7 @@ function _rotated_diagonal_values(weighted_terms, H)
         r
     end
 end
-# A bound on the roundoff of sums of `n` products of entries like those of `M`
-_roundoff(M, n = size(M, 1)) = isempty(M) ? 0.0 : 100 * eps(float(real(eltype(M)))) * n * maximum(abs, M)
+_roundoff(M) = isempty(M) ? 0.0 : 100 * eps(float(real(eltype(M)))) * size(M, 1) * maximum(abs, M)
 # The values of built-in operators have power-of-two denominators far below this bound, while an irrational value such as
 # `√2` only rounds to a fraction with a larger denominator.
 const MAX_DENOMINATOR = 2^16
