@@ -412,7 +412,6 @@ struct KronTerm{F <: Tuple}
     factors::F
 end
 mat_eltype(term::KronTerm) = eltype(first(first(term.factors)))
-_roundoff(term::KronTerm) = 100 * eps(float(real(mat_eltype(term)))) * prod(((A, _),) -> size(A, 1) * maximum(abs, nonzeros(A); init = 0), term.factors)
 precomputation_before_operator_application(::KronTerm, ::AbstractHilbertSpace) = nothing
 function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, space::AbstractHilbertSpace, precomp, input_inds, col_offset; kwargs...)
     return _foldl_columns(accumulator, term.factors, input_inds) do accumulator, j, digits
@@ -448,10 +447,24 @@ operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, space, pre
     chunked_operator_indices_and_amplitudes_generic!(accumulator, term, space, precomp, 1:dim(space), 0; kwargs...)
 # On spaces with a basis-state loop (for example a constrained space over a ProductSpace) and for formats with no method of its own,
 # `_terms_matrix` builds the sum of all terms.
-function __matrix_representation(op::NCAdd, bases, space, repr, chunking; tree_split = 10, kwargs...)
-    prodops = _product_terms(op, bases, space, repr; tree_split, kwargs...)
+function __matrix_representation(op::NCAdd, bases, space, repr, chunking; tree_split = 10, projection = false, kwargs...)
+    Hout = _output_space(space)
+    if !projection && repr isa Union{EagerDenseRepr, EagerSparseRepr} && _by_matrices(op, space) && Hout !== _product_parent(Hout)
+        return _checked_subspace_matrix(op, bases, Hout, _input_space(space), repr; tree_split, kwargs...)
+    end
+    prodops = _product_terms(op, bases, space, repr; tree_split, projection, kwargs...)
     T = _repr_eltype(promote_type(mapreduce(mat_eltype, promote_type, prodops), typeof(op.coeff)), repr)
-    return _terms_matrix(T, prodops, op.coeff, space, repr, chunking; kwargs...)
+    return _terms_matrix(T, prodops, op.coeff, space, repr, chunking; projection, kwargs...)
+end
+# Terms that act by matrices can keep a subspace only as a sum, and only up to roundoff. The sum is built with rows on
+# all states of the parent, and its rows outside the subspace must be roundoff.
+function _checked_subspace_matrix(op, bases, Hout, Hin, repr; kwargs...)
+    P = _product_parent(Hout)
+    M = __matrix_representation(op, bases, Axes(P, Hin), EagerSparseRepr{_repr_eltype(Missing, repr)}(), NoChunking(); projection = true, kwargs...)
+    inside = [state_index(state, P) for state in basisstates(Hout)]
+    outside = setdiff(1:dim(P), inside)
+    maximum(abs, nonzeros(M[outside, :]); init = zero(real(eltype(M)))) <= _roundoff(M) || _skip_outside(0, false)
+    return repr isa EagerDenseRepr ? Matrix(M[inside, :]) : M[inside, :]
 end
 # A group with `_acts_by_matrix`, such as an eigenbasis, has basis vectors `_basis_vectors(group)` in `parent(group)`, so
 # an operator maps a basis state to a superposition and the group has no basis-state loop. Its matrices are `KronTerm`s,
@@ -468,7 +481,7 @@ function _product_terms(op::NCAdd, bases, space, repr; tree_split = 10, kwargs..
     cols = [state_index(state, P) for state in basisstates(Hin)]
     rows = zeros(Int, dim(P))
     foreach(((k, state),) -> rows[state_index(state, P)] = k, enumerate(basisstates(Hout)))
-    return [_SubspaceTerm(term, P, cols, rows, _roundoff(term)) for term in terms]
+    return [_SubspaceTerm(term, P, cols, rows) for term in terms]
 end
 _root_terms(op, P, repr; kwargs...) = [KronTerm(((sparse(M), 1),)) for M in _root_matrices(op, P, repr; kwargs...)]
 # Terms without a factor that acts by its own matrix are summed, so that an eigenbasis rotates once and a sum that keeps
@@ -482,19 +495,17 @@ end
 _product_parent(H::AbstractSubspace) = parent(H)
 _product_parent(H) = H
 # `term` of the product `parent` on a subspace, whose basis state k is the state `cols[k]` of `parent`, and whose basis
-# state `rows[i]` is the state i of `parent` (0 for a state outside the subspace). Separately rotated terms that only
-# together keep the subspace leave it by roundoff, so amplitudes outside it up to `tol` are dropped.
-struct _SubspaceTerm{K, P, T}
+# state `rows[i]` is the state i of `parent` (0 for a state outside the subspace).
+struct _SubspaceTerm{K, P}
     term::K
     parent::P
     cols::Vector{Int}
     rows::Vector{Int}
-    tol::T
 end
 mat_eltype(t::_SubspaceTerm) = mat_eltype(t.term)
 precomputation_before_operator_application(::_SubspaceTerm, ::AbstractHilbertSpace) = nothing
 function chunked_operator_indices_and_amplitudes_generic!(accumulator, t::_SubspaceTerm, space::AbstractHilbertSpace, precomp, input_inds, col_offset; projection = false, _...)
-    rows = _SubspaceRows(accumulator, t.rows, projection, t.tol)
+    rows = _SubspaceRows(accumulator, t.rows, projection)
     for k in input_inds
         j = t.cols[k]
         chunked_operator_indices_and_amplitudes_generic!(rows, t.term, t.parent, nothing, j:j, j - k + col_offset)
@@ -503,15 +514,13 @@ function chunked_operator_indices_and_amplitudes_generic!(accumulator, t::_Subsp
 end
 operator_indices_and_amplitudes_generic!(accumulator, t::_SubspaceTerm, space, precomp; kwargs...) =
     chunked_operator_indices_and_amplitudes_generic!(accumulator, t, t.parent, precomp, eachindex(t.cols), 0; kwargs...)
-struct _SubspaceRows{A, T}
+struct _SubspaceRows{A}
     accumulator::A
     rows::Vector{Int}
     projection::Bool
-    tol::T
 end
 function push_inds_amps!(a::_SubspaceRows, outind, inind, amp)
     row = a.rows[outind]
-    iszero(row) && abs(amp) <= a.tol && return nothing
     _skip_outside(row, a.projection) || push_inds_amps!(a.accumulator, row, inind, amp)
     return nothing
 end

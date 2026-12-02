@@ -156,7 +156,7 @@ _basis_vectors(H::EigenbasisSpace) = H.vectors
 
 @testitem "Eigenbasis" begin
     using LinearAlgebra
-    using FermionicHilbertSpaces: eigenbasis, energies, eigenvectors, change_basis, embed, Axes, Kets, Ket, vector_representation, partial_transpose, constrain_space, Relabel, open_system
+    using FermionicHilbertSpaces: eigenbasis, energies, eigenvectors, change_basis, embed, Axes, Kets, Ket, vector_representation, partial_transpose, constrain_space, Relabel, open_system, dissipator
     @fermions f
     @bosons b
     ham = sum(0.3k * f[k]'f[k] for k in 1:3) + sum(0.5 * f[k]'f[k + 1] + hc for k in 1:2) + 0.7 * f[1]'f[1] * f[2]'f[2]
@@ -257,13 +257,13 @@ _basis_vectors(H::EigenbasisSpace) = H.vectors
     e0 = en[abs.(s2) .< 1e-8]
     @test eigvals(Hermitian(representation(hub + g[1]'g[1], tensor_product(Ehub, Hg; constraint = spin2 => 0), Matrix))) ≈ sort([e0; e0 .+ 1])
     El, Er, left, right = open_system(Ehub)[2:5]
-    Lhub = representation(-1im * (left(hub) - right(hub)), tensor_product((El, Er); constraint = left(spin2) - right(spin2) => 0), Matrix)
+    Ed = tensor_product((El, Er); constraint = left(spin2) - right(spin2) => 0)
+    Lhub = representation(-1im * (left(hub) - right(hub)), Ed, Matrix)
     @test sort(real(1im * eigvals(Lhub))) ≈ sort([en[a] - en[b] for a in eachindex(en), b in eachindex(en) if abs(s2[a] - s2[b]) < 1e-8])
-    op = hub + 0.2 * (c[1, :↑]'c[1, :↑] + c[1, :↓]'c[1, :↓]) * (b[1] + b[1]')
-    Pb = tensor_product(Ehub, Hb)
-    Pbc = tensor_product(Ehub, Hb; constraint = spin2 => 0)
-    inside = [FermionicHilbertSpaces.state_index(s, Pb) for s in basisstates(Pbc)]
-    @test representation(op, Pbc) ≈ representation(op, Pb)[inside, inside]
+    # Dephasing on a site: only the sum of the jump terms on both sides keeps the subspace
+    deph = -1im * (left(hub) - right(hub)) + dissipator(c[1, :↑]'c[1, :↑] + c[1, :↓]'c[1, :↓])
+    inside = [FermionicHilbertSpaces.state_index(s, tensor_product((El, Er))) for s in basisstates(Ed)]
+    @test representation(deph, Ed) ≈ representation(deph, tensor_product((El, Er)))[inside, inside]
     # The fermionic partial transpose is defined in the Fock basis only
     @test_throws ArgumentError partial_transpose(Matrix(I, 3 * dim(E0), 3 * dim(E0)), tensor_product(E0, Hb), E0)
 
