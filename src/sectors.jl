@@ -4,14 +4,14 @@
 Hilbert space whose basis is grouped into sectors labeled by quantum numbers.
 Use `quantumnumbers`, `sector`, and `indices` to access individual sectors.
 """
-struct SectorHilbertSpace{B,P,Q,C,S} <: AbstractSubspace{B,P}
+struct SectorHilbertSpace{B, P, Q, C, S} <: AbstractSubspace{B, P}
     space::S
-    sectors::OrderedDict{Q,UnitRange{Int}}
+    sectors::OrderedDict{Q, UnitRange{Int}}
     constraint::C
-    SectorHilbertSpace{B,P,Q,C,S}(space, sectors, constraint) where {B,P,Q,C,S} = new{B,P,Q,C,S}(space, sectors, constraint)
+    SectorHilbertSpace{B, P, Q, C, S}(space, sectors, constraint) where {B, P, Q, C, S} = new{B, P, Q, C, S}(space, sectors, constraint)
 end
 # `space` is a `ConstrainedSpace` whose states are ordered by sector, and `sectors[qn]` are the positions of sector `qn`.
-SectorHilbertSpace(space::AbstractSubspace{B,P}, sectors::OrderedDict{Q}, constraint) where {B,P,Q} = SectorHilbertSpace{B,P,Q,typeof(constraint),typeof(space)}(space, sectors, constraint)
+SectorHilbertSpace(space::AbstractSubspace{B, P}, sectors::OrderedDict{Q}, constraint) where {B, P, Q} = SectorHilbertSpace{B, P, Q, typeof(constraint), typeof(space)}(space, sectors, constraint)
 
 Base.parent(H::SectorHilbertSpace) = parent(H.space)
 subspace_states(H::SectorHilbertSpace) = subspace_states(H.space)
