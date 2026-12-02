@@ -321,8 +321,7 @@ function hilbert_space(a::Field{Fermion}, labels::AbstractVector, constraint::Nu
     numbers = T === Missing ? (0:N) : _normalize_constraint_values(constraint.total)
     state_blocks = Vector{statetype(H)}[fixed_particle_number_fockstates(N, n) for n in numbers]
     supports_sector_grouping(constraint) || return ConstrainedSpace(H, only(state_blocks); constraint)
-    dict = OrderedDict(zip(numbers, state_blocks))
-    _sector_space(H, dict, constraint)
+    _sector_space(H, reduce(vcat, state_blocks; init = statetype(H)[]), OrderedDict(zip(numbers, map(length, state_blocks))), constraint)
 end
 
 @testitem "Commuting fermionic operators: Lindbladian and number conservation" begin

@@ -472,6 +472,10 @@ end
     @test_throws ArgumentError representation(leaving, H)
     @test_throws ArgumentError representation(leaving, H, :lazy) * ones(dim(H))
 
+    Hsectors = hilbert_space(S, 1:N, sum(S[k][:z] for k in 1:N) => -1:1)
+    @test agrees(ring, Hsectors; projection = false)
+    @test agrees(ring + S[2][:+], Hsectors; projection = true)
+
     # Terms on groups whose matrix is too large to be summed
     @bosons b
     Hb = tensor_product(hilbert_space(b[1], 70), hilbert_space(b[2], 70); constraint = NumberConservation(60))

@@ -353,6 +353,7 @@ end
 code_coordinates(space) = nothing
 code_coordinates(space::ProductSpace) = CodeCoordinates(0:(dim(space) - 1), nothing)
 code_coordinates(space::ConstrainedSpace{<:Any, <:Any, <:ProductCodes, <:RootKeyedIndex}) = CodeCoordinates(space.states.codes, space.index)
+code_coordinates(space::SectorHilbertSpace) = code_coordinates(space.space)
 _position(::CodeCoordinates{<:Any, Nothing}, key) = key + 1
 _position(coords::CodeCoordinates, key) = _key_position(coords.index, key + 1)
 # The terms of `op` on the groups of `space`, as `KronTerm`s acting on the codes of its states (see `code_coordinates`).
