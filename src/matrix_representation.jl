@@ -461,7 +461,7 @@ function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::Kro
         # An entry whose code is `key0` is in row `j`
         emit = @inline function (key, amp)
             out = key == key0 ? j : _position(coords, key)
-            if !iszero(out)
+            return if !iszero(out)
                 push_inds_amps!(acc, out, j - col_offset, amp)
             elseif !projection
                 _skip_outside(out, projection, _code_state(key, space), _code_state(key0, space), space)
