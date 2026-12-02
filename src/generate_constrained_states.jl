@@ -70,7 +70,7 @@ function code_strides(full_space::ProductSpace, spaces)
 end
 default_process_result(state, spaces) = copy(state)
 # With `strides`, the results are the codes of the states, accumulated from the positions of their substates.
-function generate_states(spaces, _constraint, ::Type{B}=Any; partial_processor=nothing, process_result=default_process_result, valid_final_state=state -> true, strides=nothing) where B
+function generate_states(spaces, _constraint, ::Type{B} = Any; partial_processor = nothing, process_result = default_process_result, valid_final_state = state -> true, strides = nothing) where {B}
     constraint = branch_constraint(_constraint, spaces)
     all_statetypes = statetype.(spaces)
     partial = Vector{Union{all_statetypes...}}(undef, length(spaces))
