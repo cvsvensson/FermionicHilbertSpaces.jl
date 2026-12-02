@@ -68,7 +68,8 @@ end
 """
     energies(Heig)
 
-The energies of the basis states of an [`eigenbasis`](@ref) space or of a sector of one. [`MatrixOperator`](@ref)
+The energies of the basis states of an [`eigenbasis`](@ref) space or of a sector of one, where the energy of `state`
+is `energies(H)[state_index(state, H)]`. [`MatrixOperator`](@ref)
 turns matrices weighted by Bohr frequencies into jump operators. The populations alone follow a rate equation only when
 no energies are degenerate: with `Hlr, El, Er = open_system(Heig)`, `representation(L, tensor_product((El, Er); constraint
 = s -> s.states[1] == s.states[2]); projection = true)` is the Pauli rate matrix, with states in eigenstate order.
