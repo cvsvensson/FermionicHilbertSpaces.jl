@@ -354,8 +354,9 @@ struct CodeCoordinates{V, I}
 end
 code_coordinates(space) = nothing
 code_coordinates(space::ProductSpace) = CodeCoordinates(0:(dim(space) - 1), nothing)
-code_coordinates(space::ConstrainedSpace{<:Any, <:Any, <:ProductCodes, <:RootKeyedIndex}) = CodeCoordinates(space.states.codes, space.index)
-code_coordinates(space::SectorHilbertSpace) = code_coordinates(space.space)
+code_coordinates(space::AbstractSubspace) = _code_coordinates(subspace_states(space), subspace_index(space))
+_code_coordinates(states, index) = nothing
+_code_coordinates(states::ProductCodes, index::RootKeyedIndex) = CodeCoordinates(states.codes, index)
 _position(::CodeCoordinates{<:Any, Nothing}, key) = key + 1
 _position(coords::CodeCoordinates, key) = _key_position(coords.index, key + 1)
 # The terms of `op` on the groups of `space`, as `KronTerm`s acting on the codes of its states (see `code_coordinates`).

@@ -9,10 +9,10 @@ import FermionicHilbertSpaces: _canonicalize_repr, _convert_repr_eltype, _gather
     change_basis, default_indexing_alg, default_partial_trace_alg, embed, partial_trace, partial_trace!, partial_transpose, partial_transpose!,
     _key_position, push_inds_amps!, state_position
 using FermionicHilbertSpaces: AbstractHilbertSpace, AbstractSubspace, Axes, ConstrainedSpace, DeviceFermionicSpace,
-    DeviceProductSpace, FermionicSpace, NoScalarIndexingAlg, Op, ProductCodes, ProductOperator, ProductSpace,
+    DeviceProductSpace, FermionicSpace, NoScalarIndexingAlg, Op, ProductOperator, ProductSpace,
     RootKeyedIndex, _SpaceMapping,
     SpinSpace, TruncatedBosonicHilbertSpace, TupleConcretizer, __concretize,
-    chunked_operator_indices_and_amplitudes_generic!, dim, mat_eltype, nbr_of_modes, precomputation_before_operator_application,
+    chunked_operator_indices_and_amplitudes_generic!, dim, pack_states, mat_eltype, nbr_of_modes, precomputation_before_operator_application,
     state_index, subspace_index, subspace_states, tensor_product
 
 const GPUSparseMatrix = Union{AbstractGPUSparseMatrixCSC, AbstractGPUSparseMatrixCSR}
@@ -93,16 +93,12 @@ function Adapt.adapt_structure(to::DeviceAdaptor, H::ProductSpace{B}) where {B}
     factors = adapt(to, H.factors)
     return DeviceProductSpace{B, typeof(factors), typeof(H.lininds), typeof(H.cartinds)}(factors, H.lininds, H.cartinds)
 end
-function Adapt.adapt_structure(to::DeviceAdaptor, H::AbstractSubspace)
-    P = adapt(to, parent(H))
-    return ConstrainedSpace(P, _on_parent(adapt(to, subspace_states(H)), P), adapt(to, _sorted_index(subspace_index(H))))
-end
-_on_parent(states, P) = states
-_on_parent(states::ProductCodes, P) = ProductCodes(P, states.codes)
+# The states are stored as on the CPU, as codes for a product space.
+Adapt.adapt_structure(to::DeviceAdaptor, H::AbstractSubspace) =
+    ConstrainedSpace(adapt(to, parent(H)), adapt(to, pack_states(parent(H), subspace_states(H))), adapt(to, _sorted_index(subspace_index(H))))
 # Limited to device copies, whose arrays the backend's own adaptor must reach
-Adapt.adapt_structure(to, H::ConstrainedSpace{<:Any, <:Any, <:Union{AbstractGPUArray, ProductCodes{<:Any, <:Any, <:AbstractGPUArray}}}) =
+Adapt.adapt_structure(to, H::ConstrainedSpace{<:Any, <:Any, <:AbstractGPUArray}) =
     ConstrainedSpace(H.parent, adapt(to, H.states), adapt(to, H.index))
-Adapt.adapt_structure(to, states::ProductCodes) = ProductCodes(states.parent, adapt(to, states.codes))
 # The device copy of a table index drops its unused dictionary, which has no device version.
 Adapt.adapt_structure(to, index::RootKeyedIndex) = isempty(index.table) ? index : RootKeyedIndex(adapt(to, index.table), nothing)
 _key_position(index::RootKeyedIndex{<:Any, Nothing}, k) = iszero(k) ? 0 : Int(index.table[k])

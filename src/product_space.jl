@@ -117,6 +117,7 @@ ProductCodes(parent::_ProductSpace{B}, codes) where {B} = ProductCodes{B, typeof
 Base.size(states::ProductCodes) = size(states.codes)
 Base.@propagate_inbounds Base.getindex(states::ProductCodes, i::Int) = _product_basisstate(states.codes[i], states.parent)
 Base.IndexStyle(::Type{<:ProductCodes}) = IndexLinear()
+Base.:(==)(a::ProductCodes, b::ProductCodes) = a.parent == b.parent ? a.codes == b.codes : invoke(==, Tuple{AbstractVector, AbstractVector}, a, b)
 Base.getindex(states::ProductCodes, inds::AbstractVector{<:Integer}) = ProductCodes(states.parent, states.codes[inds])
 Base.filter(f, states::ProductCodes) = ProductCodes(states.parent, filter(code -> f(_product_basisstate(code, states.parent)), states.codes))
 function _state_index(state::ProductState, H::_ProductSpace)

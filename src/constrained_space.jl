@@ -8,23 +8,26 @@ end
 function ConstrainedSpace(space, states; constraint = NoConstraint())
     parent, members = unnest(space, states)
     stored = pack_states(parent, _stored_states(members))
-    ConstrainedSpace(parent, stored, build_subspace_index(constraint, parent, stored))
+    ConstrainedSpace(parent, stored, build_subspace_index(constraint, parent, _decoded(parent, stored)))
 end
-ConstrainedSpace(space::H, states::S, index) where {H,S} = ConstrainedSpace{eltype(states),H,S,typeof(index)}(space, states, index)
+ConstrainedSpace(space::H, states::S, index) where {H,S} = ConstrainedSpace{eltype(_decoded(space, states)),H,S,typeof(index)}(space, states, index)
 ConstrainedSpace(::AbstractSubspace, states, index) = throw(nested_subspace_error())
 
-# A subspace of a product space with `Int` indices stores the codes of its states.
+# A subspace of a product space with `Int` codes stores the codes of its states, and decodes them on access.
 pack_states(parent, states) = states
 function pack_states(parent::ProductSpace, states)
-    states isa ProductCodes && states.parent === parent && return states
+    states isa ProductCodes && states.parent == parent && return states.codes
     (!_has_codes(parent) || !all(s -> s isa statetype(parent), states)) && return states
     codes = Int[state_index(s, parent) - 1 for s in states]
-    return any(<(0), codes) ? states : ProductCodes(parent, codes)
+    return any(<(0), codes) ? states : codes
 end
+_decoded(parent, states) = states
+_decoded(parent::_ProductSpace, codes::AbstractVector{<:Integer}) = ProductCodes(parent, codes)
 
 Base.parent(H::ConstrainedSpace) = H.parent
-subspace_states(H::ConstrainedSpace) = H.states
+subspace_states(H::ConstrainedSpace) = _decoded(H.parent, H.states)
 subspace_index(H::ConstrainedSpace) = H.index
+subspace_key(H::ConstrainedSpace) = (H.parent, H.states)
 rewrap(H::ConstrainedSpace, parent) = ConstrainedSpace(parent, H.states, H.index)
 
 constrain_space(space::AbstractHilbertSpace, ::NoConstraint) = space

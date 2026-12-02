@@ -198,7 +198,7 @@ end
 
 function space_indices(Hsub::AbstractHilbertSpace, H::SectorHilbertSpace)
     # `Hsub` is a sector of `H` when it equals `sector(qn, H)` for some `qn`
-    qn = Hsub isa ConstrainedSpace && parent(Hsub) == parent(H) ? findfirst(r -> isequal(subspace_states(Hsub), view(subspace_states(H), r)), H.sectors) : nothing
+    qn = Hsub isa ConstrainedSpace && parent(Hsub) == parent(H) ? findfirst(r -> subspace_states(Hsub) == subspace_states(H)[r], H.sectors) : nothing
     isnothing(qn) ? space_indices_generic(Hsub, H) : qn_indices(qn, H)
 end
 space_indices(Hsub::AbstractHilbertSpace, H::AbstractHilbertSpace) = space_indices_generic(Hsub, H)
