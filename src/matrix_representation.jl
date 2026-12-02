@@ -365,7 +365,13 @@ function _product_terms(op::NCAdd, bases, space, repr::Union{EagerDenseRepr, Eag
     spaces = groups(_input_space(space))
     terms = _partitioned_terms(NCterms(op), bases, spaces)
     coords = code_coordinates(space)
-    (isnothing(coords) || space isa AbstractSubspace && !projection && any(isconstrained, spaces)) && return terms
+    isnothing(coords) && return terms
+    # A group's matrix is built when it is no larger than the matrices the caller builds anyway. Without `projection`,
+    # the matrix of a constrained group would throw for group states that the subspace does not contain.
+    tabulated(n) = dim(spaces[n]) <= max(MAX_TABLE_SIZE, dim(_input_space(space))) &&
+        (projection || !(space isa AbstractSubspace) || !isconstrained(spaces[n]))
+    symbolic = filter(p -> !all(tabulated, p.inds), terms)
+    terms = filter(p -> all(tabulated, p.inds), terms)
     # The factors of the KronTerms are sparse, so the local matrices are built sparse whatever the output format
     local_repr = EagerSparseRepr{_repr_eltype(Missing, repr)}()
     support_dim(s) = prod(n -> big(dim(spaces[n])), s)
@@ -381,7 +387,7 @@ function _product_terms(op::NCAdd, bases, space, repr::Union{EagerDenseRepr, Eag
     end
     sums = [KronTerm(((convert(SparseMatrixCSC, _sum_matrices([_span_matrix(p, s, spaces, local_repr; projection, kwargs...) for p in ps], local_repr; tree_split)), _sum_layout(coords, spaces, s)),)) for (s, ps) in by_key if summable(s)]
     rest = reduce(vcat, [ps for (s, ps) in by_key if !summable(s)]; init = [])
-    return [sums; _kron_terms(rest, spaces, local_repr, n -> _stride(spaces, n); projection, kwargs...)]
+    return [sums; _kron_terms(rest, spaces, local_repr, n -> _stride(spaces, n); projection, kwargs...); symbolic]
 end
 # Where a sum on the sorted groups `s` finds its local state in a code. `_kron_mul!` needs a stride.
 _sum_layout(coords, spaces, s) = s == first(s):last(s) ? _stride(spaces, first(s)) : code_layout(spaces, s)

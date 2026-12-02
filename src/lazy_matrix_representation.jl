@@ -480,6 +480,9 @@ end
     @bosons b
     Hb = tensor_product(hilbert_space(b[1], 70), hilbert_space(b[2], 70); constraint = NumberConservation(60))
     @test agrees(b[1]' * b[2] + hc + b[1]' * b[1], Hb; projection = false)
+    # A group too large to tabulate
+    Hfb = tensor_product(hilbert_space(f, 1:13), hilbert_space(b[1], 3); constraint = NumberConservation(1))
+    @test agrees(sum(f[k]' * f[k + 1] + hc for k in 1:12) + f[1]' * b[1] + hc + b[1]' * b[1], Hfb; projection = false)
 
     Hlr, _, _, left, right = open_system(hilbert_space(S, 1:3, sum(S[k][:z] for k in 1:3) => 1 // 2))
     ham = sum(S[k][:+] * S[k + 1][:-] + hc for k in 1:2) + 0.3 * S[1][:z]
