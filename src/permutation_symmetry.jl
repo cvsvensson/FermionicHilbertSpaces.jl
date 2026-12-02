@@ -375,10 +375,10 @@ function _orbit_block_basis(H, Hs, perms, weights, method, ::Type{T}; check = tr
     phases = map(_permutation_phases(H, Hs, mapper, phase_factors), gs)
     onedim = _has_equal_magnitudes(weights)
     onedim && check && _check_1d_character(perms, weights)
-    return _orbit_block_basis(H, mapper, gs, phases, weights, onedim, method, float(T); check, normalize)
+    return _orbit_block_basis_kernel(H, mapper, gs, phases, weights, onedim, method, float(T); check, normalize)
 end
 # A function barrier: the types of `mapper` and `gs` depend on the number of factors, so they are not inferred above.
-function _orbit_block_basis(H, mapper, gs, phases, weights, onedim, method, ::Type{F}; check, normalize) where {F}
+function _orbit_block_basis_kernel(H, mapper, gs, phases, weights, onedim, method, ::Type{F}; check, normalize) where {F}
     states = basisstates(H)
     d = length(states)
     si = Base.Fix2(state_index, H)
