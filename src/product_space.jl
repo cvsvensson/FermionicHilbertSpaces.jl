@@ -35,6 +35,8 @@ ProductState{NTuple{N,S}}(states::AbstractVector{S}) where {N,S} = ProductState{
 substate(n::Integer, state::ProductState) = state.states[n]
 atomic_factors(state::ProductState) = state.states
 Base.:(==)(s1::ProductState, s2::ProductState) = s1.states == s2.states
+# Base's `==` of tuples allocates for more than 32 entries of different types
+Base.:(==)(s1::ProductState{B}, s2::ProductState{B}) where {B} = tuplefoldl(&, true, tuplemap(==, s1.states, s2.states))
 Base.hash(s::ProductState, h::UInt) = hash(s.states, h)
 Base.isless(s1::ProductState, s2::ProductState) = s1.states < s2.states
 
@@ -505,8 +507,9 @@ end
 @inline function _apply_group_operators(amp::C, states, newstates, inds, k, ops::Tuple, spaces::Tuple, precomps::Tuple) where {C}
     n = inds[k]
     new_local_state, local_amp = _apply_local_operators(first(ops), states[n], first(spaces), first(precomps))
+    iszero(local_amp) && return states, zero(C)
     return _apply_group_operators(
-        amp * convert(C, local_amp), states, ntuple(i -> i == n ? new_local_state : newstates[i], Val(length(newstates))),
+        amp * convert(C, local_amp), states, ntuple(i -> ifelse(i == n, new_local_state, newstates[i]), Val(length(newstates))),
         inds, k + 1, Base.tail(ops), Base.tail(spaces), Base.tail(precomps))
 end
 
