@@ -48,7 +48,7 @@ end
 lazy_precomputation(op, space; _...) = precomputation_before_operator_application(op, space)
 function lazy_precomputation(op::NCAdd, space; projection)
     bases = group_ids(space)
-    terms = length(bases) == 1 ? NCterms(op) : _split_diagonals(_product_terms(op, bases, space, EagerSparseRepr(); projection), MAX_SUM_DIM)
+    terms = length(bases) == 1 ? NCterms(op) : _grouped_terms(op, bases, space, Missing; projection)
     return _precomputed_terms(terms, space)
 end
 
@@ -162,8 +162,8 @@ end
 
 # For a dense input, the entries of a `KronTerm` are visited factor by factor over the stored entries, with the
 # identities between the factors as ranges of indices, instead of column by column. This skips empty columns.
-function chunked_operator_indices_and_amplitudes_generic!(acc::MulAccumulator{<:AbstractVecOrMat}, term::KronTerm, space::ProductSpace, precomp, input_inds, col_offset; kwargs...)
-    return _kron_mul!(acc, term.factors, dim(space), 0, 0, true, input_inds)
+function chunked_operator_indices_and_amplitudes_generic!(acc::MulAccumulator{<:AbstractVecOrMat}, term::KronTerm, space::AbstractHilbertSpace, coords::CodeCoordinates{<:AbstractUnitRange, Nothing}, input_inds, col_offset; kwargs...)
+    return _kron_mul!(acc, term.factors, length(coords.codes), 0, 0, true, input_inds)
 end
 # The entries of `amp * kron(…, A_2, I, A_1, I)` on `n` states in the columns `cols ⊆ col+1:col+n`, offset by `row` and `col`.
 function _kron_mul!(acc, factors, n, row, col, amp, cols)

@@ -26,23 +26,23 @@ function _reserve_remaining!(accumulator, capacity, k, N, extra)
 end
 
 # The number of entries that the terms push for the columns `incols`, or `nothing` if a term can't tell in advance
-_nentries(term, space, incols) = nothing
-function _known_length(precomps, space, incols)
+_nentries(term, precomp, incols) = nothing
+function _known_length(precomps, incols)
     total = 0
-    for (term, _) in precomps
-        n = _nentries(term, space, incols)
+    for (term, precomp) in precomps
+        n = _nentries(term, precomp, incols)
         isnothing(n) && return nothing
         total += n
     end
     return total
 end
 
-_total_nentries(term, space, N) = nothing
+_total_nentries(term, precomp, N) = nothing
 # An upper bound on the stored entries of the `N` columns of a matrix, `typemax(Int)` if a term can't tell in advance
-function _max_stored_entries(precomps, coeff, space, N)
+function _max_stored_entries(precomps, coeff, N)
     total = iszero(coeff) ? 0 : N
-    for (term, _) in precomps
-        n = _total_nentries(term, space, N)
+    for (term, precomp) in precomps
+        n = _total_nentries(term, precomp, N)
         isnothing(n) && return typemax(Int)
         total += n
     end
@@ -54,7 +54,7 @@ end
 function _collect_block!(block, capacity, precomps, coeff, space, incols, offset; kwargs...)
     foreach(empty!, block)
     extra = iszero(coeff) ? 0 : length(incols)
-    known = _known_length(precomps, space, incols)
+    known = _known_length(precomps, incols)
     capacity = max(capacity, isnothing(known) ? _sparse_length_guess(length(precomps), length(incols)) : known + extra)
     foreach(v -> sizehint!(v, capacity; shrink = false), block)
     for (k, (term, precomp)) in enumerate(precomps)
@@ -95,7 +95,7 @@ function _blocked_sparse_matrix(::Type{T}, precomps, coeff, space, incols=1:dim(
     rowval = Int[]
     nzval = T[]
     capacity = 0
-    maxentries = M > 0 ? _max_stored_entries(precomps, coeff, space, N) : 0
+    maxentries = M > 0 ? _max_stored_entries(precomps, coeff, N) : 0
     sortedrows = Int[]
     sortedamps = T[]
     mergebuffers = (zeros(Int32, N), Int[], T[])
