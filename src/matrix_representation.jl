@@ -388,7 +388,7 @@ function _grouped_terms(op::NCAdd, bases, space, ::Type{T}; projection = false, 
         isempty(targets) || append!(by_key[argmin(support_dim, targets)], pop!(by_key, s))
     end
     sums = [KronTerm(((convert(SparseMatrixCSC, _sum_matrices([_span_matrix(p, s, spaces, local_repr; projection, kwargs...) for p in ps], local_repr; tree_split)), _sum_layout(spaces, s)),)) for (s, ps) in by_key if summable(s)]
-    rest = reduce(vcat, [ps for (s, ps) in by_key if !summable(s)]; init = [])
+    rest = Any[p for (s, ps) in by_key if !summable(s) for p in ps]
     return _split_diagonals([sums; _kron_terms(rest, spaces, local_repr; projection, kwargs...); symbolic], diagonal_dim)
 end
 _product_terms(op::NCAdd, bases, space, repr::Union{EagerDenseRepr, EagerSparseRepr}; kwargs...) =
