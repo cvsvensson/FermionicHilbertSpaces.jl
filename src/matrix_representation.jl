@@ -457,7 +457,19 @@ _is_product_sum(t) = t isa KronTerm{<:Tuple{Tuple{Any, Int}}}
 mat_eltype(term::KronTerm) = eltype(first(first(term.factors)))
 precomputation_before_operator_application(::KronTerm, space::AbstractHilbertSpace) = code_coordinates(space)
 function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, space::AbstractHilbertSpace, coords, input_inds, col_offset; projection = false, _...)
-    column = @inline (acc, j, key, digits) -> _push_kron_entries!(acc, coords, term.factors, digits, key, key, true, j, j - col_offset, space, projection)
+    column = @inline function (acc, j, key0, digits)
+        # An entry whose code is `key0` is in row `j`
+        emit = @inline function (key, amp)
+            out = key == key0 ? j : _position(coords, key)
+            if !iszero(out)
+                push_inds_amps!(acc, out, j - col_offset, amp)
+            elseif !projection
+                _skip_outside(out, projection, _code_state(key, space), _code_state(key0, space), space)
+            end
+        end
+        _push_kron_entries!(emit, term.factors, digits, key0, true)
+        return acc
+    end
     return _foldl_columns(column, accumulator, coords, term.factors, input_inds)
 end
 _nentries(term::KronTerm, coords::CodeCoordinates{<:AbstractUnitRange, Nothing}, incols) =
@@ -488,23 +500,16 @@ function _foldl_columns(f, acc, coords::CodeCoordinates{<:AbstractUnitRange}, fa
     end
     return acc
 end
-# Pushes the entries of column `j`, with code `key0`, stored at column `col`. An entry whose code `key` is `key0` is in row `j`.
-@inline function _push_kron_entries!(accumulator, coords, ::Tuple{}, ::Tuple{}, key, key0, amp, j, col, space, projection)
-    out = key == key0 ? j : _position(coords, key)
-    if !iszero(out)
-        push_inds_amps!(accumulator, out, col, amp)
-    elseif !projection
-        _skip_outside(out, projection, _code_state(key, space), _code_state(key0, space), space)
-    end
-    return accumulator
-end
-@inline function _push_kron_entries!(accumulator, coords, factors, digits, key, key0, amp, j, col, space, projection)
+# Calls `emit(key, amp)` for the entries of the column of a term whose factors draw on their columns `digits .+ 1`,
+# starting from the code `key` and amplitude `amp`.
+@inline _push_kron_entries!(emit, ::Tuple{}, ::Tuple{}, key, amp) = (emit(key, amp); nothing)
+@inline function _push_kron_entries!(emit, factors, digits, key, amp)
     (A, layout), c = first(factors), first(digits)
     rows, vals = rowvals(A), nonzeros(A)
     for p in nzrange(A, c + 1)
-        _push_kron_entries!(accumulator, coords, Base.tail(factors), Base.tail(digits), key + _key_shift(layout, rows[p], c), key0, amp * vals[p], j, col, space, projection)
+        _push_kron_entries!(emit, Base.tail(factors), Base.tail(digits), key + _key_shift(layout, rows[p], c), amp * vals[p])
     end
-    return accumulator
+    return nothing
 end
 _code_state(key, space::AbstractSubspace) = _product_basisstate(key, parent(space))
 # The change of the code when a factor maps its local column `c + 1` to `row`
