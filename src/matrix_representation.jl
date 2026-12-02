@@ -399,6 +399,7 @@ function _split_diagonals(terms, maxdim)
     diagonals = Tuple{Vector{T}, Int}[]
     for (A, r) in sums
         n = r * size(A, 1)
+        iszero(n) && continue
         (isempty(diagonals) || n ÷ last(diagonals[end]) > maxdim) && push!(diagonals, (zeros(T, size(A, 1)), r))
         d, s = diagonals[end]
         if length(d) * s < n
