@@ -26,7 +26,9 @@ EigenbasisSpace(parent, vectors, energies, qns, key = hash(vectors)) = Eigenbasi
 
 The space spanned by the eigenstates of the Hermitian `ham`, a symbolic operator or its matrix on `H`, found sector by
 sector of `H` and ordered by increasing energy within each sector. Give `H` the symmetries of `ham` as constraints:
-degenerate eigenstates of different sectors are otherwise mixed. `change_basis(ρ, Heig => H)` returns to `H`.
+degenerate eigenstates of different sectors are otherwise mixed. `change_basis(ρ, Heig => H)` returns to `H`. A lazy
+representation on a subspace checks term by term, so an operator that keeps the subspace only as a sum needs
+`projection = true`.
 
 ```julia
 Heig = eigenbasis(ham, hilbert_space(f, 1:2, NumberConservation()))
@@ -89,7 +91,7 @@ basisstate(n::Integer, H::EigenbasisSpace) = EigenState(H.qns[n], Int(n))
 basisstates(H::EigenbasisSpace) = BasisStates(H, Iterators.map(n -> basisstate(n, H), 1:dim(H)))
 _state_index(state::EigenState, H::EigenbasisSpace) = checkbounds(Bool, H.qns, state.index) && isequal(H.qns[state.index], state.qn) ? state.index : 0
 interpret_state(state::EigenState, ::EigenbasisSpace) = state
-interpret_state(n::Integer, H::EigenbasisSpace) = basisstate(n, H)
+interpret_state(n::Integer, H::EigenbasisSpace) = n in 1:dim(H) ? basisstate(n, H) : throw(ArgumentError("`$H` has the eigenstates 1 to $(dim(H)), got $n."))
 interpret_state(state, H::EigenbasisSpace) = throw(ArgumentError("`$state` is not a basis state of `$H`. Represent it on the space `H` the eigenbasis was built on and use `change_basis(v, H => Heig)`."))
 has_arithmetic_state_index(::EigenbasisSpace) = true
 atomic_id(H::EigenbasisSpace) = (:eigenbasis, H.key, atom_ids(H.parent)...)
@@ -111,18 +113,23 @@ function _rotated(op, root; projection)
     M = _basis_vectors(root)' * representation(op, parent(root); projection) * _basis_vectors(root)
     return SparseArrays.droptol!(sparse(M), _roundoff(M))
 end
-_has_state(m::NCMul) = any(x -> x isa SymbolicState, m.factors)
-_eigen_matrix(op::NCMul, root::EigenbasisSpace; projection = false) = _runs_matrix(run -> _rotated(run, root; projection), op, root)
+_eigen_matrix(op::NCMul, root; projection) = _runs_matrix(run -> _rotated(run, root; projection), op, root)
+_eigen_matrix(op::NCAdd, root; projection) = _rotated(op, root; projection)
 _is_matrix_factor(::SymbolicState, ::EigenbasisSpace) = true
-_istransposed(root) = all(g -> g isa TransposedSpace, groups(parent(root)))
+# A matrix on another space, such as the parent, is an operator like any other and is rotated from the parent
+_is_matrix_factor(x::MatrixOperator, H::EigenbasisSpace) = _same_space_id(x.space, H)
+_istransposed(H) = H isa TransposedSpace
+_istransposed(H::EigenbasisSpace) = all(_istransposed, groups(parent(H)))
 function _factor_matrix(s::SymbolicState, root::EigenbasisSpace)
     isketbra(s) && _same_space_id(s.space, root) || throw(ArgumentError("Only ketbras of the eigenbasis act on it, got `$s`."))
     return sparse([state_index(s.ket, root)], [state_index(s.bra, root)], [1], dim(root), dim(root))
 end
-function _term_matrix_representation(op::NCMul, H::EigenbasisSpace, repr::Union{EagerSparseRepr, EagerDenseRepr}, chunking; projection = false, kwargs...)
+function _eigenbasis_matrix(op, H, repr; projection = false, _...)
     M = _istransposed(H) ? transpose(_eigen_matrix(op, TransposedSpace(H); projection)) : _eigen_matrix(op, H; projection)
     return repr isa EagerDenseRepr ? Matrix(M) : M
 end
+_term_matrix_representation(op::NCMul, H::EigenbasisSpace, repr::Union{EagerSparseRepr, EagerDenseRepr}, chunking; kwargs...) = _eigenbasis_matrix(op, H, repr; kwargs...)
+_matrix_representation_single_space(op::NCAdd, H::EigenbasisSpace, repr::Union{EagerSparseRepr, EagerDenseRepr}, chunking; kwargs...) = _eigenbasis_matrix(op, H, repr; kwargs...)
 
 _acts_by_matrix(::EigenbasisSpace) = true
 # An operator maps an eigenstate to a superposition: a column of its matrix acting on a ket, a row acting on a bra.
@@ -151,7 +158,7 @@ _basis_vectors(H::EigenbasisSpace) = H.vectors
 
 @testitem "Eigenbasis" begin
     using LinearAlgebra
-    using FermionicHilbertSpaces: eigenbasis, energies, eigenvectors, change_basis, embed, Axes, Kets, vector_representation, partial_transpose, constrain_space
+    using FermionicHilbertSpaces: eigenbasis, energies, eigenvectors, change_basis, embed, Axes, Kets, Ket, vector_representation, partial_transpose, constrain_space, Relabel, open_system, dissipator
     @fermions f
     @bosons b
     ham = sum(0.3k * f[k]'f[k] for k in 1:3) + sum(0.5 * f[k]'f[k + 1] + hc for k in 1:2) + 0.7 * f[1]'f[1] * f[2]'f[2]
@@ -193,7 +200,14 @@ _basis_vectors(H::EigenbasisSpace) = H.vectors
     E0 = eigenbasis(ham0, H0)
     @test vector_representation(f[1]' * Kets(E0)[2], E0) ≈ representation(f[1]', E0)[:, 2]
     E1 = eigenbasis(ham, hilbert_space(f, 1:3, NumberConservation(1)))
-    @test vector_representation(f[1]' * f[2] * Kets(E1)[1], E1) ≈ representation(f[1]' * f[2], E1)[:, 1]
+    @test representation(f[1]' * f[2] * Kets(E1)[1], E1) ≈ representation(f[1]' * f[2], E1)[:, 1]
+    @test representation(Kets(E1)[1]' * f[1]' * f[2], E1) ≈ transpose(representation(f[1]' * f[2], E1)[1, :])
+    # also next to the ket of a group that is ordered before the operators
+    @fermions a
+    Ha = hilbert_space(a, 1:1)
+    kets = Kets(Ha)[1] * Kets(E1)[1]
+    @test vector_representation(f[1]' * f[2] * kets, tensor_product(E1, Ha)) ≈ representation(f[1]' * f[2], tensor_product(E1, Ha)) * vector_representation(kets, tensor_product(E1, Ha))
+    @test_throws ArgumentError Ket(0, Heig)
     @test ishermitian(representation(f[1]' * f[2] + hc, E0))
     # Changing basis of a product with an eigenbasis factor, and of eigen sectors
     ρ = randn(ComplexF64, 12, 12)
@@ -202,6 +216,22 @@ _basis_vectors(H::EigenbasisSpace) = H.vectors
     ψ1 = randn(dim(sector(1, H)))
     @test change_basis(change_basis(ψ1, sector(1, H) => sector(1, Heig)), sector(1, Heig) => sector(1, H)) ≈ ψ1
     @test_throws ArgumentError change_basis(ψ1, sector(1, H) => sector(2, Heig))
+    # Into a subspace of the eigenbasis, for a state that lies in it
+    Elow = constrain_space(sector(1, Heig), s -> s.index == first(indices(1, Heig)))
+    @test change_basis(Vector(eigenvectors(sector(1, Heig))[indices(1, H), 1]), sector(1, H) => Elow) ≈ [1]
+    @test_throws ArgumentError change_basis(ψ1, sector(1, H) => Elow)
+    # A Hamiltonian whose terms keep a symmetric sector only as a sum
+    T(j) = mod1(j + 1, 3)
+    ring = sum(f[j]' * f[T(j)] + hc for j in 1:3)
+    Es = eigenbasis(ring, hilbert_space(f, 1:3, Relabel(T) => 1))
+    @test representation(ring, Es) ≈ Diagonal(energies(Es))
+    @test representation(ring, Es, :lazy) * ones(dim(Es)) ≈ energies(Es)
+    # A symmetry of the Hamiltonian that is not a constraint of the space still gives exact sectors
+    H8 = hilbert_space(f, 1:8, ParityConservation())
+    N8 = sum(f[k]'f[k] for k in 1:8)
+    E8 = eigenbasis(sum(0.1k^2 * f[k]'f[k] for k in 1:8) + sum((0.5 + 0.1k) * f[k]'f[k + 1] + hc for k in 1:7), H8)
+    hop = f[1]'f[2] + hc
+    @test svdvals(Matrix(representation(hop, constrain_space(E8, N8 => 4)))) ≈ svdvals(Matrix(representation(hop, hilbert_space(f, 1:8, NumberConservation(4)))))
     # Operator constraints on larger eigenbases, where the rotated diagonal carries more roundoff
     H6 = hilbert_space(f, 1:6, NumberConservation())
     E6 = eigenbasis(sum(0.5 * f[k]'f[k + 1] + hc for k in 1:5) + sum(0.1k * f[k]'f[k] for k in 1:6), H6)
@@ -217,6 +247,23 @@ _basis_vectors(H::EigenbasisSpace) = H.vectors
     Pc = tensor_product(E3, Hg; constraint = N3 + Ng => 2)
     op = f[1]' * g[1] + hc
     @test svdvals(Matrix(representation(op, Pc))) ≈ svdvals(Matrix(representation(op, tensor_product(hilbert_space(f, 1:3), Hg; constraint = N3 + Ng => 2))))
+    # A Hubbard dimer, whose terms keep the total spin only as a sum
+    @fermions c
+    nc(σ) = sum(c[i, σ]'c[i, σ] for i in 1:2)
+    Sp = sum(c[i, :↑]'c[i, :↓] for i in 1:2)
+    Sz = (nc(:↑) - nc(:↓)) // 2
+    spin2 = Sp * Sp' + Sz * Sz - Sz
+    hub = sum(1.1 * c[1, σ]'c[2, σ] + hc for σ in (:↑, :↓)) + 2.0 * sum(c[i, :↑]'c[i, :↑] * c[i, :↓]'c[i, :↓] for i in 1:2)
+    Ehub = eigenbasis(hub, hilbert_space(c, [(i, σ) for i in 1:2 for σ in (:↑, :↓)], NumberConservation()))
+    s2, en = real(diag(representation(spin2, parent(Ehub), Matrix))), energies(parent(Ehub))
+    e0 = en[abs.(s2) .< 1e-8]
+    @test eigvals(Hermitian(representation(hub + g[1]'g[1], tensor_product(Ehub, Hg; constraint = spin2 => 0), Matrix))) ≈ sort([e0; e0 .+ 1])
+    El, Er, left, right = open_system(Ehub)[2:5]
+    Ed = tensor_product((El, Er); constraint = left(spin2) - right(spin2) => 0)
+    # Dephasing on a site: only the sum of the jump terms on both sides keeps the subspace
+    deph = -1im * (left(hub) - right(hub)) + dissipator(c[1, :↑]'c[1, :↑] + c[1, :↓]'c[1, :↓])
+    inside = [FermionicHilbertSpaces.state_index(s, tensor_product((El, Er))) for s in basisstates(Ed)]
+    @test representation(deph, Ed) ≈ representation(deph, tensor_product((El, Er)))[inside, inside]
     # The fermionic partial transpose is defined in the Fock basis only
     @test_throws ArgumentError partial_transpose(Matrix(I, 3 * dim(E0), 3 * dim(E0)), tensor_product(E0, Hb), E0)
 
@@ -231,7 +278,7 @@ end
 
 @testitem "Eigenbasis of several groups" begin
     using LinearAlgebra
-    using FermionicHilbertSpaces: eigenbasis, Kets
+    using FermionicHilbertSpaces: eigenbasis, Kets, open_system
     @fermions f
     @fermions g
     @bosons b
@@ -260,6 +307,9 @@ end
     E2 = eigenbasis(representation(ham + g[1]'g[1] + 0.2 * (g[1]' * f[1] + hc), H2, Matrix), H2)
     S2 = eigen(Hermitian(representation(ham + g[1]'g[1] + 0.2 * (g[1]' * f[1] + hc), H2, Matrix))).vectors
     @test representation(f[1], E2) ≈ S2' * representation(f[1], H2) * S2
+    E2lr, _, E2r, _, right = open_system(E2)
+    J = Kets(E2)[2] * Kets(E2)[1]'
+    @test representation(right(J), E2lr) ≈ embed(transpose(representation(J, E2)), E2r => E2lr)
 end
 
 @testitem "Lindbladian in an eigenbasis" begin

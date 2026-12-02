@@ -143,6 +143,8 @@ function _group_product(states::Tuple)
     NCAdd(NCMul(1, factors))
 end
 SymbolicState(space, state) = SymbolicState(space, state, nothing)
+# Operators return kets in the state type of the space, which may differ from that of the ket they act on
+Base.convert(::Type{SymbolicState{K, B, H}}, s::SymbolicState) where {K, B, H} = SymbolicState{K, B, H}(s.space, s.ket, s.bra)
 has_ket(s::SymbolicState) = !isnothing(s.ket)
 has_bra(s::SymbolicState) = !isnothing(s.bra)
 isket(s::SymbolicState) = has_ket(s) && !has_bra(s)
@@ -551,10 +553,14 @@ function vector_representation(op::Union{NCMul,NCAdd}, space::AbstractHilbertSpa
 end
 # `kind` is `:kets` or `:bras`, as computed by `_operator_type`
 Base.@constprop :aggressive function _vector_representation(op::NCMul, space::AbstractHilbertSpace, repr, kind; kwargs...)
-    # Operators left unevaluated on kets, as on an eigenbasis that does not span its groups, act by their matrix
-    k = something(findfirst(x -> x isa SymbolicState, op.factors), 1)
-    if kind === :mixed && k > 1 && all(x -> x isa SymbolicState && isket(x), op.factors[k:end])
-        return representation(NCMul(op.coeff, op.factors[1:(k - 1)]), space) * vector_representation(NCMul(1, op.factors[k:end]), space, repr; kwargs...)
+    if kind === :mixed
+        # Operators left unevaluated on kets or bras, as on an eigenbasis that does not span its groups, act by their
+        # matrix. They commute with the states of other groups, so they are collected on their side of the states.
+        states = filter(x -> x isa SymbolicState, op.factors)
+        length(states) == length(groups(space)) && (all(isket, states) || all(isbra, states)) || throw(_mixed_error(op))
+        M = representation(NCMul(op.coeff, filter(x -> !(x isa SymbolicState), op.factors)), space; kwargs...)
+        v = vector_representation(NCMul(1, states), space, repr; kwargs...)
+        return all(isket, states) ? M * v : v * M
     end
     symstates = op.factors
     perm = map(symstates) do state
@@ -613,8 +619,8 @@ end
 function representation(op, space::Union{AbstractHilbertSpace,Axes}, repr=EagerSparseRepr(); kwargs...)
     space isa Axes && _operator_axes(space)
     type = _operator_type(op)
-    if type == :kets || type == :bras
-        space isa Axes && throw(ArgumentError("A ket or bra has one axis, as in `representation(state, Axes(H))` or `representation(state, H)`."))
+    if type in (:kets, :bras, :mixed)
+        space isa Axes && throw(type == :mixed ? _mixed_error(op) : ArgumentError("A ket or bra has one axis, as in `representation(state, Axes(H))` or `representation(state, H)`."))
         return _vector_representation(op, space, _vector_format(repr), type; kwargs...)
     elseif type == :ketbras
         _repr = _matrix_format(repr)
@@ -622,8 +628,6 @@ function representation(op, space::Union{AbstractHilbertSpace,Axes}, repr=EagerS
             return _zero_matrix(space, _repr, _repr_eltype(mat_eltype(op), _repr))
         end
         return matrix_representation(op, space, repr; kwargs...)
-    elseif type == :mixed
-        throw(_mixed_error(op))
     else
         return matrix_representation(op, space, repr; kwargs...)
     end
@@ -1004,6 +1008,10 @@ end
     @test f[1] * vf("00") == 0
     @test s[:+] * vs("↑") == 0
     @test (f[1] + f[2]') * vf("00") == vf("01")
+    # a ket whose state has another integer type than the states of its space
+    Hf = hilbert_space(f, 1:2)
+    ψ = (f[1]' + f[2]') * FermionicHilbertSpaces.SymbolicState(Hf, FockNumber(0))
+    @test representation(ψ, Hf) ≈ representation(Ket("10", Hf) + Ket("01", Hf), Hf)
 end
 
 @testitem "Operators on symbolic states agree with matrix representations" begin

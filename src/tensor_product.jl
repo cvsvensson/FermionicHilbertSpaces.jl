@@ -687,8 +687,9 @@ function _checked_transformations(op::ChangeBasisMap, m, alg)
     transformations = length(op.transformations) == n ? op.transformations : ntuple(_ -> only(op.transformations), n)
     if !op.projection
         has_support_on = alg isa NoScalarIndexingAlg ? _copied_support_on : _has_support_on
-        for (axis, Hf, (_, dropped)) in zip(1:n, from.spaces, transformations)
+        for (axis, Hf, (U, dropped)) in zip(1:n, from.spaces, transformations)
             has_support_on(m, axis, dropped) || continue
+            alg isa ScalarIndexingAlg && _stays_inside(m, axis, U) && continue
             j = first(Iterators.filter(j -> has_support_on(m, axis, j:j), dropped))
             throw(ArgumentError("The state $(basisstate(j, Hf)) has nonzero weight but is not in the target Hilbert space. Pass `projection=true` to drop it."))
         end
@@ -708,6 +709,11 @@ _change_basis!(out, v::AbstractVector, (U,)) = mul!(out, U, v)
 _change_basis!(out, m::AbstractMatrix, (Uout, Uin)) = mul!(out, Uout, m * Uin')
 _change_basis!(out, m, Us) = copyto!(out, _change_basis(m, Us))
 
+# Between different bases, a superposition of states that are partly outside the target can lie inside it. `U` is then a
+# partial isometry, which keeps `m` when undone.
+_stays_inside(m, axis, U) = false
+_stays_inside(m::AbstractVecOrMat, axis, U::AbstractMatrix{<:Union{AbstractFloat, Complex{<:AbstractFloat}}}) =
+    norm(m - (axis == 1 ? U' * (U * m) : (m * U') * U)) <= 100 * eps(real(eltype(U))) * size(U, 2) * norm(m)
 # Whether `m` is nonzero on any of the indices `js` along `axis`
 _has_support_on(m, axis, js) = !iszero(selectdim(m, axis, js))
 _has_support_on(m::AbstractSparseArray, axis, js) = _copied_support_on(m, axis, js)

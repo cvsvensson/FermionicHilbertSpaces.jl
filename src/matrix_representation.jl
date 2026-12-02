@@ -127,10 +127,11 @@ function operator_indices_and_amplitudes!(accumulator, op, space; kwargs...)
     return operator_indices_and_amplitudes_generic!(accumulator, op, space, precomp; kwargs...)
 end
 
+const _OUTSIDE_SPACE = ArgumentError("The operator maps basis states of this space to states outside it. Pass `projection=true` to drop those matrix elements (correct when the operator should act within this subspace), or use a space that also contains the output states (e.g. one including the neighbouring sectors).")
 # Whether `outind` lies outside the space and `projection` allows skipping it. Throws if it lies outside and `projection` is false.
 function _skip_outside(outind, projection)
     iszero(outind) || return false
-    projection || throw(ArgumentError("The operator maps basis states of this space to states outside it. Pass `projection=true` to drop those matrix elements (correct when the operator should act within this subspace), or use a space that also contains the output states (e.g. one including the neighbouring sectors)."))
+    projection || throw(_OUTSIDE_SPACE)
     return true
 end
 # On a transposed group, `newstate` holds the transposed action: an output outside the space is an element
@@ -156,7 +157,7 @@ end
         state = basisstate(inind, space)
         newstate, amp = _apply_local_operators(op, state, space, precomp)
         if !iszero(amp)
-            outind = state_index(newstate, space)
+            outind = newstate == state ? inind : state_index(newstate, space)
             if !_skip_outside(outind, projection, newstate, state, space)
                 push_inds_amps!(accumulator, outind, inind - col_offset, amp)
             end
@@ -344,15 +345,15 @@ function _matrix_representation(op::NCAdd, bases, space, repr, chunking; kwargs.
     __matrix_representation(op, bases, space, repr, chunking; kwargs...)
 end
 function __matrix_representation(op::NCAdd, bases, space::ProductSpace, repr::Union{EagerDenseRepr, EagerSparseRepr}, chunking; tree_split = 10, kwargs...)
-    return _sum_terms_matrix(_product_terms(op, bases, space, repr; tree_split, kwargs...), op.coeff, space, repr, chunking; kwargs...)
+    terms = _split_diagonals(_product_terms(op, bases, space, repr; tree_split, kwargs...), dim(space))
+    return _sum_terms_matrix(terms, op.coeff, space, repr, chunking; kwargs...)
 end
 # The terms of `op` on the groups of `space`, as `KronTerm`s.
 # Terms acting on the same range of groups are summed on those groups, so each sum is embedded with identities once
 # instead of once per term. Terms on a single group join those on it and a neighbour, if any, since their sum is still
 # small. Joining larger ranges can make the summed matrices much larger than the terms. Terms acting on all groups are
 # not summed, as that would build full-size matrices, but those that differ only on their first group are one term
-# with the sum of their factors on that group. The diagonals of the sums are added into one term, since the entries
-# that several sums share are mostly on the diagonal.
+# with the sum of their factors on that group.
 function _product_terms(op::NCAdd, bases, space::ProductSpace, repr::Union{EagerDenseRepr, EagerSparseRepr}; tree_split = 10, kwargs...)
     spaces = groups(space)
     # The factors of the KronTerms are sparse, so the local matrices are built sparse whatever the output format
@@ -362,7 +363,7 @@ function _product_terms(op::NCAdd, bases, space::ProductSpace, repr::Union{Eager
         push!(get!(() -> [], by_span, minimum(prodop.inds):maximum(prodop.inds)), prodop)
     end
     for n in eachindex(spaces), span in (n:(n + 1), (n - 1):n)
-        if span != eachindex(spaces) && haskey(by_span, n:n) && haskey(by_span, span)
+        if span != eachindex(spaces) && !_acts_by_matrix(spaces[n]) && haskey(by_span, n:n) && haskey(by_span, span)
             append!(by_span[span], pop!(by_span, n:n))
         end
     end
@@ -370,8 +371,11 @@ function _product_terms(op::NCAdd, bases, space::ProductSpace, repr::Union{Eager
     for p in get(by_span, eachindex(spaces), [])
         push!(get!(() -> [], products, (p.inds, map(op -> op.factors, Base.tail(p.ops)))), p)
     end
-    sums = [(convert(SparseMatrixCSC, _sum_matrices([_span_matrix(p, span, spaces, local_repr; kwargs...) for p in prodops], local_repr; tree_split)), _stride(spaces, first(span))) for (span, prodops) in by_span if span != eachindex(spaces)]
-    return [_split_diagonals(sums, dim(space)); [_kron_term(ps, spaces, local_repr; kwargs...) for ps in values(products)]]
+    span_matrices(span, prodops) = length(span) == 1 && _acts_by_matrix(spaces[only(span)]) ?
+        _root_matrices(sum(p -> NCAdd(only(p.ops)), prodops), spaces[only(span)], local_repr; kwargs...) :
+        [_span_matrix(p, span, spaces, local_repr; kwargs...) for p in prodops]
+    sums = [KronTerm(((convert(SparseMatrixCSC, _sum_matrices(span_matrices(span, prodops), local_repr; tree_split)), _stride(spaces, first(span))),)) for (span, prodops) in by_span if span != eachindex(spaces)]
+    return [sums; [_kron_term(ps, spaces, local_repr; kwargs...) for ps in values(products)]]
 end
 function _span_matrix(prodop, span, spaces, repr; kwargs...)
     matrices = map(span) do n
@@ -392,14 +396,27 @@ function _kron_term(prodops, spaces, repr; kwargs...)
     T = mapreduce(eltype ∘ first, promote_type, factors)
     return KronTerm(map(((A, r),) -> (convert(SparseMatrixCSC{T, Int}, A), r), factors))
 end
-# The terms of the off-diagonal parts of the pairs `(A, r)` as in `KronTerm`, and one term of the sum of their diagonals
-function _split_diagonals(sums, N)
-    isempty(sums) && return []
-    diagonal = zeros(mapreduce(eltype ∘ first, promote_type, sums), N)
+# `terms` with the diagonals of the terms with one factor added into diagonal terms on ranges of groups, since the
+# entries that several such terms share are mostly on the diagonal. A range grows while its dimension stays at most
+# `maxdim`, so neighbouring terms share one diagonal.
+function _split_diagonals(terms, maxdim)
+    sums = sort!([only(t.factors) for t in terms if t isa KronTerm{<:Tuple{Any}}]; by = last)
+    isempty(sums) && return terms
+    T = mapreduce(eltype ∘ first, promote_type, sums)
+    diagonals = Tuple{Vector{T}, Int}[]
     for (A, r) in sums
-        reshape(diagonal, r, size(A, 1), :) .+= transpose(Vector(diag(A)))
+        n = r * size(A, 1)
+        iszero(n) && continue
+        (isempty(diagonals) || n ÷ last(diagonals[end]) > maxdim) && push!(diagonals, (zeros(T, size(A, 1)), r))
+        d, s = diagonals[end]
+        if length(d) * s < n
+            d = repeat(d, n ÷ (length(d) * s))
+            diagonals[end] = (d, s)
+        end
+        reshape(d, r ÷ s, size(A, 1), :) .+= transpose(Vector(diag(A)))
     end
-    return [[KronTerm(((A - Diagonal(diag(A)), r),)) for (A, r) in sums]; KronTerm(((sparse(Diagonal(diagonal)), 1),))]
+    rest = filter(t -> !(t isa KronTerm{<:Tuple{Any}}), terms)
+    return [[KronTerm(((A - Diagonal(diag(A)), r),)) for (A, r) in sums]; [KronTerm(((sparse(Diagonal(d)), s),)) for (d, s) in diagonals]; rest]
 end
 # The term kron(…, A_2, I, A_1, I) of a sum, with identities on the groups that no factor acts on. Each pair `(A, r)` in
 # the tuple `factors` is a square matrix on one group or a range of groups, and the product `r` of the dimensions of the
@@ -445,28 +462,54 @@ operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, space, pre
     chunked_operator_indices_and_amplitudes_generic!(accumulator, term, space, precomp, 1:dim(space), 0; kwargs...)
 # On spaces with a basis-state loop (for example a constrained space over a ProductSpace) and for formats with no method of its own,
 # `_terms_matrix` builds the sum of all terms.
-function __matrix_representation(op::NCAdd, bases, space, repr, chunking; tree_split = 10, kwargs...)
-    prodops = _product_terms(op, bases, space, repr; tree_split, kwargs...)
+function __matrix_representation(op::NCAdd, bases, space, repr, chunking; tree_split = 10, projection = false, kwargs...)
+    prodops = _product_terms(op, bases, space, repr; tree_split, projection, kwargs...)
     T = _repr_eltype(promote_type(mapreduce(mat_eltype, promote_type, prodops), typeof(op.coeff)), repr)
-    return _terms_matrix(T, prodops, op.coeff, space, repr, chunking; kwargs...)
+    try
+        return _terms_matrix(T, prodops, op.coeff, space, repr, chunking; projection, kwargs...)
+    catch e
+        # Checking term by term is faster, but misses terms that keep a subspace only as a sum
+        e === _OUTSIDE_SPACE && repr isa Union{EagerDenseRepr, EagerSparseRepr} && _by_matrices(op, space) || rethrow()
+        return _checked_subspace_matrix(op, bases, _output_space(space), _input_space(space), repr; tree_split, kwargs...)
+    end
+end
+# Terms that act by matrices can keep a subspace only as a sum, and only up to roundoff. The sum is built with rows on
+# all states of the parent, and its rows outside the subspace must be roundoff.
+function _checked_subspace_matrix(op, bases, Hout, Hin, repr; kwargs...)
+    P = _product_parent(Hout)
+    M = __matrix_representation(op, bases, Axes(P, Hin), EagerSparseRepr{_repr_eltype(Missing, repr)}(), NoChunking(); projection = true, kwargs...)
+    inside = [state_index(state, P) for state in basisstates(Hout)]
+    outside = setdiff(1:dim(P), inside)
+    # The roundoff of a rotation scales with the dimension of the rotated group
+    tol = _roundoff(M) / size(M, 1) * maximum(g -> _acts_by_matrix(g) ? dim(g) : 1, groups(P))
+    maximum(abs, nonzeros(M[outside, :]); init = zero(real(eltype(M)))) <= tol || throw(_OUTSIDE_SPACE)
+    return repr isa EagerDenseRepr ? Matrix(M[inside, :]) : M[inside, :]
 end
 # A group with `_acts_by_matrix`, such as an eigenbasis, has basis vectors `_basis_vectors(group)` in `parent(group)`, so
 # an operator maps a basis state to a superposition and the group has no basis-state loop. Its matrices are `KronTerm`s,
 # and on a subspace they are applied to the columns of the subspace.
 _acts_by_matrix(H) = false
 _acts_by_matrices(space) = any(_acts_by_matrix, groups(_input_space(space)))
-function _product_terms(op::NCAdd, bases, space, repr; kwargs...)
+function _product_terms(op::NCAdd, bases, space, repr; tree_split = 10, kwargs...)
     Hin, Hout = _input_space(space), _output_space(space)
     repr isa Union{EagerDenseRepr, EagerSparseRepr} && _by_matrices(op, space) || return _partitioned_terms(NCterms(op), bases, groups(Hin))
     P = _product_parent(Hin)
-    terms = P isa ProductSpace ? _product_terms(op, bases, P, repr; kwargs...) :
-        [KronTerm(((sparse(c * _term_matrix_representation(m, P, EagerSparseRepr{_repr_eltype(Missing, repr)}(), NoChunking(); kwargs...)), 1),)) for (m, c) in op.dict]
+    terms = P isa ProductSpace ? _product_terms(op, bases, P, repr; tree_split, kwargs...) : _root_terms(op, P, EagerSparseRepr{_repr_eltype(Missing, repr)}(); kwargs...)
     Hin === P === Hout && return terms
     P == _product_parent(Hout) || throw(ArgumentError("Both axes must be subspaces of one space, got `$Hout` and `$Hin`."))
     cols = [state_index(state, P) for state in basisstates(Hin)]
     rows = zeros(Int, dim(P))
     foreach(((k, state),) -> rows[state_index(state, P)] = k, enumerate(basisstates(Hout)))
     return [_SubspaceTerm(term, P, cols, rows) for term in terms]
+end
+_root_terms(op, P, repr; kwargs...) = [KronTerm(((sparse(M), 1),)) for M in _root_matrices(op, P, repr; kwargs...)]
+# Terms without a factor that acts by its own matrix are summed, so that an eigenbasis rotates once and a sum that keeps
+# a sector is represented on it.
+function _root_matrices(op, P, repr; kwargs...)
+    plain = filter(((m, _),) -> !any(x -> _is_matrix_factor(x, P), m.factors), op.dict)
+    matrices = AbstractMatrix[c * _term_matrix_representation(m, P, repr, NoChunking(); kwargs...) for (m, c) in op.dict if !haskey(plain, m)]
+    isempty(plain) || push!(matrices, _matrix_representation_single_space(NCAdd(zero(op.coeff), plain), P, repr, NoChunking(); kwargs...))
+    return matrices
 end
 _product_parent(H::AbstractSubspace) = parent(H)
 _product_parent(H) = H
