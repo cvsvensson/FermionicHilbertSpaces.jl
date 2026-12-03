@@ -32,7 +32,7 @@ Base.isless(s1::ProductState, s2::ProductState) = s1.states < s2.states
 struct ProductSpace{B, C, A, R} <: AbstractProductHilbertSpace{B}
     factors::C
     atoms::Vector{A}
-    atom_index::Dict{Any,Int} # atomic_id => position in atoms. Only used for lookups, so not concretely typed
+    atom_index::Dict{Any, Int} # atomic_id => position in atoms. Only used for lookups, so not concretely typed
     radices::R # see `_code_radices`
     function ProductSpace(factors::C) where {C}
         length(factors) == 0 && throw(ArgumentError("A product space must have at least one factor."))
@@ -512,7 +512,8 @@ end
     newx, local_amp = image(first(ops), xs[n], first(spaces), first(precomps))
     iszero(local_amp) && return xs, zero(C)
     isnothing(newx) && return nothing, amp
-    return _apply_group_operators(image,
+    return _apply_group_operators(
+        image,
         amp * convert(C, local_amp), ntuple(i -> ifelse(i == n, newx, xs[i]), Val(length(xs))),
         inds, k + 1, Base.tail(ops), Base.tail(spaces), Base.tail(precomps))
 end

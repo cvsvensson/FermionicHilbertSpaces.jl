@@ -489,8 +489,14 @@ end
 LocalOperator(op, space, radix) = LocalOperator(op, space, precomputation_before_operator_application(op, space), radix)
 Base.eltype(F::LocalOperator) = mat_eltype(F.op)
 # Every product is one term of factors on single groups, with tuple factors so that it is isbits on a GPU
-_computed_term(p::ProductOperator, coords) = KronTerm(map((op, space, n) -> (LocalOperator(__concretize(op, TupleConcretizer()), space, coords.radices[n]),
-    _code_stride(coords.radices, n)), p.ops, p.spaces, Tuple(p.inds)))
+_computed_term(p::ProductOperator, coords) = KronTerm(
+    map(
+        (op, space, n) -> (
+            LocalOperator(__concretize(op, TupleConcretizer()), space, coords.radices[n]),
+            _code_stride(coords.radices, n),
+        ), p.ops, p.spaces, Tuple(p.inds)
+    )
+)
 # The image `(state, newstate, amp)` of the state with the local digit `c` of `space`
 @inline function _local_image(op, space, precomp, c)
     state = @inbounds basisstate(_digit_index(c, space), space) # `c` is a digit of a valid code, so `c < dim(space)`
@@ -502,6 +508,7 @@ end
     for p in nzrange(A, c + 1)
         f(rows[p], vals[p])
     end
+    return
 end
 @inline function _foreach_entry(f, F::LocalOperator, c)
     state, newstate, amp = _local_image(F.op, F.space, F.precomp, c)
@@ -509,7 +516,7 @@ end
     row = state_index(newstate, F.space)
     # As in `_skip_outside`, an image outside a transposed group is an element of a column outside the space
     iszero(row) && isbasisstate(_keep_transposed_parts(newstate, state, F.space), F.space) && return
-    f(row, amp)
+    return f(row, amp)
 end
 _ncols(A::SparseMatrixCSC) = size(A, 2)
 _ncols(F::LocalOperator) = F.radix
