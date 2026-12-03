@@ -109,8 +109,9 @@ end
     return ispow2(stride) & ispow2(d) ? (code >> trailing_zeros(stride)) & (d - one(d)) : rem(div(code, stride), d)
 end
 # The states of the product space `parent` with the codes `codes`, decoded on access. The code of a state is the sum of
-# digit × stride over the groups, where the digit is `state_index - 1` of the group's state and the first group varies
-# fastest. A position is the 1-based index of a state in a space or subspace.
+# digit × stride over the groups, where the digit is `state_index - 1` of the group's state and the stride is the product
+# of the dimensions of the groups before it, so the first group varies fastest. A position is the 1-based index of a
+# state in a space or subspace.
 struct ProductCodes{B, P, V} <: AbstractVector{B}
     parent::P
     codes::V
