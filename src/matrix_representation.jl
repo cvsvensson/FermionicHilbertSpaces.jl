@@ -1323,6 +1323,7 @@ end
         @test L * v ≈ blk * v && L' * w ≈ blk' * w && transpose(L) * w ≈ transpose(blk) * w
         @test representation(op, Axes(Hout, Hin), :lazy; projection, chunking = StateChunking(DynamicScheduler())) * v ≈ blk * v
     end
+    @test size(representation(Sz, Axes(hilbert_space(S, 1:6, Sz => 10), Hspin); projection = true)) == (0, 64)
 end
 
 @testitem "Product-space term matrices padded by identities" begin

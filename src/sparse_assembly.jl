@@ -87,7 +87,7 @@ function _blocked_sparse_matrix(::Type{T}, precomps, coeff, space, incols = 1:di
     B = max(1, cld(SPARSE_BLOCK_SIZE * M, max(Nin, 1)))
     if 0 < M <= B
         ijv = _collect_ijv(T, precomps, coeff, space, incols, offset; kwargs...)
-        return _trimmed!(SparseArrays.sparse!(ijv..., N, M), length(first(ijv)))
+        return finalize!(ijv, N, M)
     end
     blockcapacity = 0
     block = (rows, cols, amps) = sparse_matrix_accumulator(T, (0, 0))
