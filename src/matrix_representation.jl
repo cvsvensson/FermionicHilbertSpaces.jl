@@ -1321,6 +1321,7 @@ end
         @test representation(op, Axes(Hout, Hin), Matrix; projection) == blk
         @test representation(op, Axes(Hout, Hin); projection, chunking = StateChunking(DynamicScheduler())) == blk
         @test L * v ≈ blk * v && L' * w ≈ blk' * w && transpose(L) * w ≈ transpose(blk) * w
+        @test representation(op, Axes(Hout, Hin), :lazy; projection, chunking = StateChunking(DynamicScheduler())) * v ≈ blk * v
     end
 end
 
