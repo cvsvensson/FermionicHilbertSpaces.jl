@@ -290,7 +290,7 @@ function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::Kro
             c, a = _orbit_entry(Hk, t, orbits[j], amp)
             iszero(c) && return
             out = columns[c]
-            _skip_outside(out, projection) || push_inds_amps!(acc, out, j - col_offset, a)
+            return _skip_outside(out, projection) || push_inds_amps!(acc, out, j - col_offset, a)
         end
         _push_kron_entries!(emit, term.factors, digits, key0, true)
         return acc
