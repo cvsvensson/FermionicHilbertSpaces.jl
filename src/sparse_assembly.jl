@@ -3,14 +3,22 @@ const SPARSE_BLOCK_SIZE = 4096
 function _terms_matrix(::Type{T}, terms, coeff, space, ::EagerSparseRepr, ::NoChunking; kwargs...) where {T}
     m = _blocked_sparse_matrix(T, _precomputed_terms(terms, space), coeff, space; kwargs...)
     # The chunks of a chunked build are copied by `hcat`, so only the whole matrix releases the room left by the blocks
-    dim(space) > SPARSE_BLOCK_SIZE && foreach(v -> sizehint!(v, length(v)), (rowvals(m), nonzeros(m)))
+    dim(_input_space(space)) > SPARSE_BLOCK_SIZE && foreach(v -> sizehint!(v, length(v)), (rowvals(m), nonzeros(m)))
     return _narrowed(m)
 end
 
 # `m` with its element type narrowed to that of its stored entries when `eltype(m)` is abstract
 _narrowed(m) = isconcretetype(eltype(m)) ? m : SparseMatrixCSC(size(m)..., SparseArrays.getcolptr(m), rowvals(m), identity.(nonzeros(m)))
 
-_precomputed_terms(terms, space) = [(term, precomputation_before_operator_application(term, space)) for term in terms]
+function _precomputed_terms(terms, space)
+    kron = _kron_precomputation(terms, space)
+    return [(term, term isa KronTerm ? kron : precomputation_before_operator_application(term, space)) for term in terms]
+end
+# The precomputation of a `KronTerm` depends only on the space, so all `KronTerm`s of a sum share one.
+function _kron_precomputation(terms, space)
+    krons = Iterators.filter(term -> term isa KronTerm, terms)
+    return isempty(krons) ? nothing : precomputation_before_operator_application(first(krons), space)
+end
 
 # `len` entries from `done` units of work, extrapolated with a margin to `todo` more units
 _extrapolated_length(len, done, todo) = len + ceil(Int, len / done * todo * 3 / 2)
@@ -77,16 +85,17 @@ end
 # A nonempty range of columns that fits in one block is built by `sparse!` from that block. A matrix of more than
 # one block can have room for more entries in its vectors.
 # `precomps` holds pairs `(term, precomp)` from `_precomputed_terms`.
-function _blocked_sparse_matrix(::Type{T}, precomps, coeff, space, incols=1:dim(space); kwargs...) where T
-    N = dim(space)
+function _blocked_sparse_matrix(::Type{T}, precomps, coeff, space, incols = 1:dim(_input_space(space)); kwargs...) where {T}
+    N = dim(_output_space(space))
+    Nin = dim(_input_space(space))
     M = length(incols)
     offset = first(incols) - 1
     # The blocks shrink with the share of the columns of the space in `incols`, so that the chunks of a chunked build
     # together buffer about as many entries as the serial build
-    B = max(1, cld(SPARSE_BLOCK_SIZE * M, max(N, 1)))
+    B = max(1, cld(SPARSE_BLOCK_SIZE * M, max(Nin, 1)))
     if 0 < M <= B
         ijv = _collect_ijv(T, precomps, coeff, space, incols, offset; kwargs...)
-        return _trimmed!(SparseArrays.sparse!(ijv..., N, M), length(first(ijv)))
+        return finalize!(ijv, N, M)
     end
     blockcapacity = 0
     block = (rows, cols, amps) = sparse_matrix_accumulator(T, (0, 0))
@@ -95,7 +104,7 @@ function _blocked_sparse_matrix(::Type{T}, precomps, coeff, space, incols=1:dim(
     rowval = Int[]
     nzval = T[]
     capacity = 0
-    maxentries = M > 0 ? _max_stored_entries(precomps, coeff, N) : 0
+    maxentries = M > 0 ? _max_stored_entries(precomps, coeff, Nin) : 0
     sortedrows = Int[]
     sortedamps = T[]
     mergebuffers = (zeros(Int32, N), Int[], T[])

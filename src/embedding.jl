@@ -91,7 +91,7 @@ function _gather_embed(m::AbstractMatrix, P, B, S)
 end
 
 # The map is the compression onto `H` and checks nothing, so `projection` has no effect.
-function EmbedMap(Hsub::AbstractHilbertSpace, H::AbstractHilbertSpace; complement = Base.inferencebarrier(complementary_subsystem(H, Hsub)), alg = default_partial_trace_alg(Hsub, H, complement), projection = false, kwargs...)
+function EmbedMap(Hsub::AbstractHilbertSpace, H::AbstractHilbertSpace; complement = Base.inferencebarrier(complementary_subsystem(H, Hsub)), alg = SubsystemPartialTraceAlg(), projection = false, kwargs...)
     alg isa AbstractPartialTraceAlg || throw(ArgumentError("The map `embed(Hsub => H)` supports `alg = SubsystemPartialTraceAlg()` or `FullPartialTraceAlg()`, got $alg."))
     map = if isnothing(complement)
         basis_transformation_map(Hsub, H; projection = true, kwargs...)
