@@ -273,16 +273,21 @@ function code_coordinates(H::_OrbitSpace)
     isnothing(coords) && return nothing
     return CodeCoordinates(coords.codes[Hk.reps[orbits]], coords.index, coords.radices)
 end
-# The orbit of each column and the column of each orbit, `0` for an orbit outside `H`
-function precomputation_before_operator_application(::KronTerm, H::_OrbitSpace)
-    Hk, orbits = _orbits(H)
+# The orbit of each column of `Hin` and the column in `Hout` of each orbit, `0` for an orbit outside `Hout`
+precomputation_before_operator_application(term::KronTerm, H::_OrbitSpace) = precomputation_before_operator_application(term, Axes(H, H))
+function precomputation_before_operator_application(::KronTerm, ax::Axes{<:Tuple{_OrbitSpace, _OrbitSpace}})
+    Hin = _input_space(ax)
+    Hk, orbits = _orbits(Hin)
     columns = zeros(Int, dim(Hk))
-    columns[orbits] = eachindex(orbits)
-    return code_coordinates(H), orbits, columns
+    out = last(_orbits(_output_space(ax)))
+    columns[out] = eachindex(out)
+    return code_coordinates(Hin), orbits, columns
 end
-function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, H::_OrbitSpace, (coords, orbits, columns)::Tuple, input_inds, col_offset; projection = false, _...)
-    # from `H` rather than the precomputation, which a transposed lazy operator shares
-    Hk = H isa SymmetricSector ? H : parent(H)
+chunked_operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, H::_OrbitSpace, precomp::Tuple, args...; kwargs...) =
+    chunked_operator_indices_and_amplitudes_generic!(accumulator, term, Axes(H, H), precomp, args...; kwargs...)
+function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, ax::Axes{<:Tuple{_OrbitSpace, _OrbitSpace}}, (coords, orbits, columns)::Tuple, input_inds, col_offset; projection = false, _...)
+    Hin = _input_space(ax)
+    Hk = Hin isa SymmetricSector ? Hin : parent(Hin)
     column = @inline function (acc, j, key0, digits)
         emit = @inline function (key, amp)
             t = _position(coords, key)
@@ -422,7 +427,10 @@ _check_projection(Hfrom::AbstractHilbertSpace, ::_OrbitSpace) = Hfrom isa _Orbit
     @test transpose(representation(heisenberg, H0, :lazy)) * w ≈ transpose(representation(heisenberg, H0, Matrix)) * w
 
     Q(m) = symmetric_sector(sector(m, space), factors(space), (perms, [cispi(-2k * s / N) for s in 0:(N - 1)]))
-    @test representation(Splus, Axes(sector(1, Hk), H0)) ≈ Q(1)' * representation(Splus, Axes(sector(1, space), sector(0, space))) * Q(0)
+    A = Q(1)' * representation(Splus, Axes(sector(1, space), sector(0, space))) * Q(0)
+    LA, u1 = representation(Splus, Axes(sector(1, Hk), H0), :lazy), randn(ComplexF64, size(A, 1))
+    @test representation(Splus, Axes(sector(1, Hk), H0)) ≈ A
+    @test LA * v ≈ A * v && transpose(LA) * u1 ≈ transpose(A) * u1
 
     # ψ(T(s)) == λ ψ(s): a single excitation has amplitude cispi(2k j / N) on site j
     magnon = embed([1], sector(N // 2 - 1, Hk) => space)
