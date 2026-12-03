@@ -531,7 +531,8 @@ _code_shift(layout, row, c) = layout.offsets[row] - layout.offsets[c + 1]
 
 # Where a factor on the groups `support` of a product space finds its local state in a code: the local column is the
 # sum of the digits of the runs of consecutive groups, `(stride, radix, local stride)` each, and `offsets[i]` is the
-# code of local state `i` with zero digits on the other groups.
+# code of local state `i` with zero digits on the other groups. It lets a subspace sum the terms on groups that are not
+# consecutive, such as long-range couplings, and apply them in one pass instead of one per term.
 struct CodeLayout
     runs::Vector{NTuple{3, Int}}
     offsets::Vector{Int}
