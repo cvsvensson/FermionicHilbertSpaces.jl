@@ -288,16 +288,16 @@ chunked_operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, H:
 function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, ax::Axes{<:Tuple{_OrbitSpace, _OrbitSpace}}, (coords, orbits, columns)::Tuple, input_inds, col_offset; projection = false, _...)
     Hin = _input_space(ax)
     Hk = Hin isa SymmetricSector ? Hin : parent(Hin)
-    column = @inline function (acc, j, key0, digits)
-        emit = @inline function (key, amp)
-            t = _position(coords, key)
-            iszero(t) && return projection || _skip_outside(t, projection, _code_state(key, Hk.parent), _code_state(key0, Hk.parent), Hk.parent)
+    column = @inline function (acc, j, col_code, cols)
+        emit = @inline function (code, amp)
+            t = _position(coords, code)
+            iszero(t) && return projection || _skip_outside(t, projection, _code_state(code, Hk.parent), _code_state(col_code, Hk.parent), Hk.parent)
             c, a = _orbit_entry(Hk, t, orbits[j], amp)
             iszero(c) && return
             out = columns[c]
             return _skip_outside(out, projection) || push_inds_amps!(acc, out, j - col_offset, a)
         end
-        _push_kron_entries!(emit, term.factors, digits, key0, true)
+        _push_kron_entries!(emit, term.factors, cols, col_code, true)
         return acc
     end
     return _foldl_columns(column, accumulator, coords, term.factors, input_inds)
