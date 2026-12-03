@@ -136,7 +136,7 @@ function _terms_matrix(::Type{T}, terms, coeff, space, repr::EagerDenseRepr, chu
             chunked_operator_indices_and_amplitudes_generic!(m, term, space, precomp, cols, 0; kwargs...)
         end
     end
-    iszero(coeff) || add_identity!!(m, coeff, space; kwargs...)
+    iszero(coeff) || add_identity!!(m, coeff, space)
     return m
 end
 

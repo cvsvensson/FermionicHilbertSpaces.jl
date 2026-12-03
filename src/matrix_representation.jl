@@ -593,6 +593,7 @@ _partitioned_terms(terms, bases, spaces) = [length(bases) > 1 ? partition_produc
 # The terms are summed in the element type of their matrices, and the identity term is added in that element type
 # promoted with the type of `coeff`.
 function _sum_terms_matrix(terms, coeff, space, repr, chunking; kwargs...)
+    terms, coeff = _with_identity(terms, coeff, space)
     Tterms = _repr_eltype(mapreduce(mat_eltype, promote_type, terms), repr)
     T = _repr_eltype(promote_type(Tterms, typeof(coeff)), repr)
     Tterms == T && return _terms_matrix(Tterms, terms, coeff, space, repr, chunking; kwargs...)
@@ -630,7 +631,7 @@ function sparse_matrix_accumulator(::Type{T}, (N, M)) where T
     return (outinds, ininds, amps)
 end
 # Adds `coeff` at the diagonal entries of the columns `cols`, stored at the column indices `cols .- col_offset`
-function add_identity!!((outinds, ininds, amps), coeff, space, cols = 1:dim(space), col_offset = 0; _...)
+function add_identity!!((outinds, ininds, amps), coeff, space, cols = 1:dim(space), col_offset = 0)
     append!(outinds, cols)
     append!(ininds, cols .- col_offset)
     append!(amps, Fill(coeff, length(cols)))
@@ -656,12 +657,10 @@ function add_identity!!(m::Matrix{T}, coeff, space::AbstractHilbertSpace; _...) 
     view(m, LinearAlgebra.diagind(m)) .+= coeff
     return m
 end
-function add_identity!!(accumulator, coeff, ax::Axes, cols = 1:dim(_input_space(ax)), col_offset = 0; projection = false, _...)
-    term = _identity_term(coeff, ax)
-    return chunked_operator_indices_and_amplitudes_generic!(accumulator, term, ax, precomputation_before_operator_application(term, ax), cols, col_offset; projection)
-end
-# Between two spaces the identity maps each state of `Hin` to its position in `Hout`, as a term on codes when the
+# Between two spaces, `coeff * I` is a term that maps each state of `Hin` to its position in `Hout`, on codes when the
 # spaces have them
+_with_identity(terms, coeff, space) = terms, coeff
+_with_identity(terms, coeff, ax::Axes) = iszero(coeff) ? (terms, coeff) : (push!(collect(Any, terms), _identity_term(coeff, ax)), zero(coeff))
 _identity_term(coeff, ax::Axes) = isnothing(code_coordinates(ax)) ? NCMul(coeff, Any[]) : KronTerm(((sparse(fill(coeff, 1, 1)), 1),))
 function finalize!(m::Matrix, space)
     return m
@@ -669,7 +668,7 @@ end
 
 
 function _matrix_representation_single_space(op::NCAdd, space, repr, chunking; kwargs...)
-    _terms_matrix(_repr_eltype(mat_eltype(op), repr), NCterms(op), op.coeff, space, repr, chunking; kwargs...)
+    _terms_matrix(_repr_eltype(mat_eltype(op), repr), _with_identity(NCterms(op), op.coeff, space)..., space, repr, chunking; kwargs...)
 end
 
 # The matrix of `sum(terms) + coeff * I` with element type `T`. A new format defines a method of this and of
@@ -681,7 +680,7 @@ function _accumulated_matrix(::Type{T}, terms, coeff, space, repr; kwargs...) wh
     for term in terms
         operator_indices_and_amplitudes!(accumulator, term, space; kwargs...)
     end
-    iszero(coeff) || add_identity!!(accumulator, coeff, space; kwargs...)
+    iszero(coeff) || add_identity!!(accumulator, coeff, space)
     return finalize!(accumulator, space)
 end
 
@@ -767,7 +766,7 @@ function matrix_representation(op, ax::Axes, repr=EagerSparseRepr(); projection=
     if trivial_operator(op)
         coeff = get_trivial_op_coeff(op)
         repr isa LazyRepr && (repr = EagerSparseRepr())
-        return _accumulated_matrix(_repr_eltype(typeof(coeff), repr), (), coeff, ax, repr; projection)
+        return _accumulated_matrix(_repr_eltype(typeof(coeff), repr), _with_identity((), coeff, ax)..., ax, repr; projection)
     end
     repr, kwargs = _with_amplitude_eltype(repr, op, Hin, kwargs)
     return _with_format_eltype(_matrix_representation(_at_format_precision(op, repr), _checked_group_ids(op, Hin), ax, repr, chunking; projection, kwargs...), repr)
