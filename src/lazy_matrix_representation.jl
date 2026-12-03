@@ -99,6 +99,7 @@ _transposed(op::ProductOperator{C}) where {C} = ProductOperator{C}(op.ops, map(T
 _transposed(term::KronTerm) = KronTerm(map(((A, r),) -> (_transposed_matrix(A), r), term.factors))
 # Symmetric factors, such as the diagonal term of a product space, are shared instead of copied.
 _transposed_matrix(A) = issymmetric(A) ? A : copy(transpose(A))
+_transposed_matrix(F::LocalOperator) = LocalOperator(F.op, TransposedSpace(F.space), F.precomp, F.radix)
 _transposed_precomp(L::LazyOperator, space) = L.precomp
 _transposed_precomp(L::LazyOperator{<:NCAdd}, space) = [_transposed_term(term, precomp, space) for (term, precomp) in L.precomp]
 _transposed_term(term, precomp, space) = (_transposed(term), precomp)
@@ -170,7 +171,7 @@ end
 
 # For a dense input, the entries of a `KronTerm` are visited factor by factor over the stored entries, with the
 # identities between the factors as ranges of indices, instead of column by column. This skips empty columns.
-function chunked_operator_indices_and_amplitudes_generic!(acc::MulAccumulator{<:AbstractVecOrMat}, term::KronTerm, space::AbstractHilbertSpace, coords::FullCodes, input_inds, col_offset; kwargs...)
+function chunked_operator_indices_and_amplitudes_generic!(acc::MulAccumulator{<:AbstractVecOrMat}, term::StoredKronTerm, space::AbstractHilbertSpace, coords::FullCodes, input_inds, col_offset; kwargs...)
     return _kron_mul!(acc, term.factors, length(coords.codes), 0, 0, true, input_inds)
 end
 # The entries of `amp * kron(…, A_2, I, A_1, I)` on `n` states in the columns `cols ⊆ col+1:col+n`, offset by `row` and `col`.
