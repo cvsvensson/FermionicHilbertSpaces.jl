@@ -709,12 +709,10 @@ end
 function _find_combined_states(space, spaces, mapper=state_mapper(space, spaces))
     sub_state_iter = Iterators.product(map(basisstates, spaces)...)
     combine = Base.Fix2(combine_states, mapper)
-    state_iterator = if unique_split(mapper)
-        Iterators.map(only ∘ first ∘ combine, sub_state_iter)
-    else
-        Iterators.flatten(Iterators.map(first ∘ combine, sub_state_iter))
-    end
-    unique(state_iterator)
+    # The atoms of `spaces` partition those of `space`, so a mapper that combines each tuple of substates into one state
+    # gives distinct states for distinct tuples.
+    unique_split(mapper) && return vec(collect(Iterators.map(only ∘ first ∘ combine, sub_state_iter)))
+    return unique(Iterators.flatten(Iterators.map(first ∘ combine, sub_state_iter)))
 end
 
 function _find_compatible_complementary_states(H, Hsub, mapper)
