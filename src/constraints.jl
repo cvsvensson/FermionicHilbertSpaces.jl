@@ -229,27 +229,31 @@ end
 _additive_sum(c, substates, ::Type{S}) where {S} = sum(((k, s),) -> _summand(S, contribution(c, k, s)), enumerate(substates); init = zero(S))
 _residue(::Nothing, sum) = sum
 _residue(m, sum) = mod(sum, m)
-# The sector label lists the labels of the grouping factors, or is the label of the only one; the other factors filter.
+# States are grouped by the tuple of the labels of the grouping factors, which hashes faster than a vector, and
+# `sector_label` turns it into the vector of them, or the label of the only one; the other factors filter.
 function sector_function(constraint::ProductConstraint, space::AbstractHilbertSpace)
     grouping = filter(supports_sector_grouping, constraint.constraints)
     keep = filter_function(ProductConstraint(filter(c -> !supports_sector_grouping(c) && supports_filtering(c), constraint.constraints)), space)
-    if length(grouping) == 1
-        f = sector_function(only(grouping), space)
-        return state -> keep(state) ? f(state) : missing
-    end
     subspace_functions = map(cons -> sector_function(cons, space), grouping)
     V = mapreduce(f -> nonmissingtype(Base.promote_op(f, statetype(space))), promote_type, subspace_functions; init = Union{})
-    function sector(state)
+    return _product_sector(keep, subspace_functions, Vector{V}(undef, length(grouping)), Val(length(grouping)))
+end
+# The labels go through a buffer, since a tuple of labels that may be `missing` is many times slower to build. Longer
+# tuples cost more to compile than hashing them saves.
+function _product_sector(keep, fs, buffer, ::Val{N}) where {N}
+    return function sector(state)
         keep(state) || return missing
-        sectors = Vector{V}(undef, length(subspace_functions))
-        for (i, f) in enumerate(subspace_functions)
+        for (i, f) in enumerate(fs)
             label = f(state)
             ismissing(label) && return missing
-            sectors[i] = label
+            buffer[i] = label
         end
-        return isconcretetype(V) ? sectors : map(identity, sectors) # narrow the element type
+        return N <= 32 ? ntuple(i -> buffer[i], Val(N)) : map(identity, buffer) # narrow the element type
     end
 end
+sector_label(c, qn) = qn
+sector_label(::ProductConstraint, qn::Tuple{Any}) = only(qn)
+sector_label(::ProductConstraint, qn::Tuple) = collect(qn)
 # A closure: calling a `ComposedFunction` around the sector function is a dynamic call to `Base.call_composed` per state.
 function filter_function(c::AbstractConstraint, space::AbstractHilbertSpace)
     f = sector_function(c, space)
@@ -308,6 +312,10 @@ constrain_space
     H = hilbert_space(f, labels, qn)
     @test dim(H) == 2^4
     @test all(isone ∘ dim, sectors(H))
+    # Labels that are compared by value
+    H_big = hilbert_space(f, labels, NumberConservation() * FermionicHilbertSpaces.SectorConstraint(s -> big(particle_number(s) % 2)))
+    @test collect(quantumnumbers(H_big)) == [[n, n % 2] for n in 0:4]
+    @test [dim(sector(qn, H_big)) for qn in quantumnumbers(H_big)] == binomial.(4, 0:4)
     H = hilbert_space(f, 1:3)
     @test NoConstraint() * NoConstraint() == NoConstraint()
     @test constrain_space(H, NumberConservation(1) * NoConstraint()) == constrain_space(H, NoConstraint() * NumberConservation(1)) == constrain_space(H, NumberConservation(1))

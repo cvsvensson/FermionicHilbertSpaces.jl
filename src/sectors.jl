@@ -25,7 +25,7 @@ function sector_space(space, states, sector_function, constraint)
     members = _members isa AbstractVector ? _members : collect(_members)
     positions = groupby(i -> sector_function(members[i]), eachindex(members), Int)
     order = collect(Int, Iterators.flatten(values(positions)))
-    lengths = OrderedDict{keytype(positions), Int}(qn => length(p) for (qn, p) in positions)
+    lengths = OrderedDict{Base.promote_op(sector_label, typeof(constraint), keytype(positions)), Int}(sector_label(constraint, qn) => length(p) for (qn, p) in positions)
     return _sector_space(parent, order == eachindex(members) ? members : members[order], lengths, constraint)
 end
 # The space of `states`, which hold the sectors in the order of `lengths`, a dictionary from each label to the size of its sector
