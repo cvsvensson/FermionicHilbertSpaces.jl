@@ -29,11 +29,10 @@ Base.hash(s::ProductState, h::UInt) = hash(s.states, h)
 Base.isless(s1::ProductState, s2::ProductState) = s1.states < s2.states
 
 # ProductSpaces consists of a list of groups (stored as `factors`) and their atoms, in group-major order
-struct ProductSpace{B, C, A, T, R} <: AbstractProductHilbertSpace{B}
+struct ProductSpace{B, C, A, R} <: AbstractProductHilbertSpace{B}
     factors::C
     atoms::Vector{A}
     atom_index::Dict{Any,Int} # atomic_id => position in atoms. Only used for lookups, so not concretely typed
-    fast_path::T
     radices::R # see `_code_radices`
     function ProductSpace(factors::C) where {C}
         length(factors) == 0 && throw(ArgumentError("A product space must have at least one factor."))
@@ -42,10 +41,8 @@ struct ProductSpace{B, C, A, T, R} <: AbstractProductHilbertSpace{B}
         B = ProductState{Tuple{map(statetype, factors)...}}
         atom_index = Dict{Any,Int}(atomic_id(a) => i for (i, a) in enumerate(atoms))
         length(atom_index) == length(atoms) || throw(ArgumentError("The atoms of a product space must be distinct, got duplicates in $(map(atomic_id, atoms))."))
-        T = mapreduce(internal_rep_type, promote_type, factors)
-        fast_path = all(has_internal_rep(f, T) for f in factors) ? zero(T) : missing
         radices = _code_radices(tuplemap(dim, factors))
-        return new{B, C, A, typeof(fast_path), typeof(radices)}(factors, atoms, atom_index, fast_path, radices)
+        return new{B, C, A, typeof(radices)}(factors, atoms, atom_index, radices)
     end
 end
 # The copy of a `ProductSpace` that GPU kernels use, without the atoms
@@ -54,8 +51,6 @@ struct DeviceProductSpace{B, C, R} <: AbstractHilbertSpace{B}
     radices::R
 end
 const _ProductSpace{B} = Union{ProductSpace{B}, DeviceProductSpace{B}}
-fast_path(space::ProductSpace) = space.fast_path
-fast_path(::DeviceProductSpace) = 0
 isconstrained(H::ProductSpace) = false
 Base.:(==)(H1::ProductSpace, H2::ProductSpace) = H1.factors == H2.factors && H1.atoms == H2.atoms
 Base.hash(H::ProductSpace, h::UInt) = hash(H.factors, hash(H.atoms, h))
@@ -488,80 +483,43 @@ function ProductOperator(ops::O, spaces::S, inds::Vector{Int}) where {O,S}
 end
 mat_eltype(::ProductOperator{C}) where {C} = C
 
-# An integer type that holds `internal_rep` of every state of `space`. `has_internal_rep` checks only one state.
-internal_rep_type(::AbstractHilbertSpace) = Int
-
-function has_internal_rep(space::AbstractHilbertSpace, ::Type{T}) where {T}
-    iszero(dim(space)) && return false
-    state = basisstate(1, space)
-    has_internal_rep(state, space, T)
-end
-function has_internal_rep(state::ProductState, space::ProductSpace, ::Type{T}) where {T}
-    all(Iterators.map((s, f) -> has_internal_rep(s, f, T), state.states, groups(space)))
-end
-
-function has_internal_rep(state, space, ::Type{T}) where {T}
-    int_rep = try
-        _internal_rep(state, space, T)
-    catch e
-        if isa(e, MethodError) && (e.f == internal_rep || e.f == parent)
-            return false
-        else
-            rethrow()
-        end
-    end
-    newstate = try
-        _physical_rep(int_rep, space)
-    catch e
-        if isa(e, MethodError) && (e.f == physical_rep || e.f == parent)
-            return false
-        else
-            rethrow()
-        end
-    end
-    newstate == state || throw(ArgumentError("internal_rep and physical_rep are inconsistent for space $space: got $newstate from physical_rep(internal_rep($state))"))
-    return true
-end
 function precomputation_before_operator_application(ops::ProductOperator, space::AbstractHilbertSpace)
     return map(precomputation_before_operator_application, ops.ops, ops.spaces)
 end
 
-internal_rep(state::ProductState, space::ProductSpace, ::Type{T}) where T<:Integer = T(state_index(state, space))
-physical_rep(state::T, space::ProductSpace) where T<:Integer = basisstate(state, space)
-
-@inline function _apply_local_operators(ops::ProductOperator, state::ProductState{B}, space::_ProductSpace, precomps) where {B}
-    if !ismissing(fast_path(space))
-        T = typeof(fast_path(space))
-        internal_reps = tuplemap((s, f) -> _internal_rep(s, f, T), state.states, groups(space))
-        newrep, amp = _apply_local_operators_fast(ops, internal_reps, precomps)
-        return ProductState{B}(newrep), amp
-    else
-        newstate, amp = _apply_local_operators_slow(ops, state, space, precomps)
-        return ProductState{B}(newstate), amp
-    end
+# The groups act on their digits `state_index - 1`: a tuple of one integer type is indexed by the group positions `inds`
+# without the dynamic dispatch of a tuple of states of different types. An image outside its group has no digit, so then
+# the states are applied instead.
+@inline function _apply_local_operators(ops::ProductOperator{C}, state::ProductState{B}, space::_ProductSpace, precomps) where {C, B}
+    gs = groups(space)
+    T = eltype(space.radices)
+    digits = tuplemap((s, g) -> T(state_index(s, g)) - one(T), state.states, gs)
+    newdigits, amp = _apply_group_operators(_digit_image, one(C), digits, ops.inds, 1, ops.ops, ops.spaces, precomps)
+    isnothing(newdigits) && return _apply_to_group_states(ops, state, precomps)
+    return ProductState{B}(tuplemap((d, g) -> basisstate(_digit_index(d, g), g), newdigits, gs)), amp
 end
-@inline function apply_local_operators(op::NCMul, int_state::InternalRep{T}, space::AbstractHilbertSpace, precomp; kwargs...) where {T}
-    state = _physical_rep(int_state, space)
-    newstate, amp = apply_local_operators(op, state, space, precomp; kwargs...)
-    return _internal_rep(newstate, space, T), amp
-end
-@inline function _apply_local_operators_fast(ops::ProductOperator{C}, internal_reps::Tuple{InternalRep{T}, Vararg{InternalRep{T}}}, precomps) where {C, T}
-    return _apply_group_operators(one(C), internal_reps, internal_reps, ops.inds, 1, ops.ops, ops.spaces, precomps)
-end
-function _apply_local_operators_slow(ops::ProductOperator{C}, state::ProductState{B}, space::ProductSpace, precomps) where {C, B <: Tuple}
-    newstates, amp = _apply_group_operators(one(C), state.states, state.states, ops.inds, 1, ops.ops, ops.spaces, precomps)
+# States of one type need no digits to be indexed without dynamic dispatch
+@inline _apply_local_operators(ops::ProductOperator, state::ProductState{<:NTuple}, ::_ProductSpace, precomps) = _apply_to_group_states(ops, state, precomps)
+@inline function _apply_to_group_states(ops::ProductOperator{C}, state::ProductState{B}, precomps) where {C, B}
+    newstates, amp = _apply_group_operators(_apply_local_operators, one(C), state.states, ops.inds, 1, ops.ops, ops.spaces, precomps)
     return ProductState{B}(newstates), amp
 end
-# Apply the k-th local operator to the substate `states[inds[k]]` and recurse over the remaining
+# Apply the k-th local operator to the group state or digit `xs[inds[k]]` with `image` and recurse over the remaining
 # operators. Recursing over the tuples `ops`, `spaces` and `precomps` keeps each call concretely typed.
-@inline _apply_group_operators(amp, states, newstates, inds, k, ::Tuple{}, ::Tuple{}, ::Tuple{}) = (newstates, amp)
-@inline function _apply_group_operators(amp::C, states, newstates, inds, k, ops::Tuple, spaces::Tuple, precomps::Tuple) where {C}
+@inline _apply_group_operators(image, amp, xs, inds, k, ::Tuple{}, ::Tuple{}, ::Tuple{}) = (xs, amp)
+@inline function _apply_group_operators(image::F, amp::C, xs, inds, k, ops::Tuple, spaces::Tuple, precomps::Tuple) where {F, C}
     n = inds[k]
-    new_local_state, local_amp = _apply_local_operators(first(ops), states[n], first(spaces), first(precomps))
-    iszero(local_amp) && return states, zero(C)
-    return _apply_group_operators(
-        amp * convert(C, local_amp), states, ntuple(i -> ifelse(i == n, new_local_state, newstates[i]), Val(length(newstates))),
+    newx, local_amp = image(first(ops), xs[n], first(spaces), first(precomps))
+    iszero(local_amp) && return xs, zero(C)
+    isnothing(newx) && return nothing, amp
+    return _apply_group_operators(image,
+        amp * convert(C, local_amp), ntuple(i -> ifelse(i == n, newx, xs[i]), Val(length(xs))),
         inds, k + 1, Base.tail(ops), Base.tail(spaces), Base.tail(precomps))
+end
+@inline function _digit_image(op, c, space, precomp)
+    _, newstate, amp = _local_image(op, space, precomp, c)
+    i = state_index(newstate, space)
+    return iszero(i) ? nothing : oftype(c, i) - one(c), amp
 end
 
 add_tag(H::ProductSpace, tag) = ProductSpace(map(f -> add_tag(f, tag), H.factors))

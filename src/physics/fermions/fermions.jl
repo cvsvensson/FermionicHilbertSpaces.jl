@@ -34,7 +34,6 @@ function _state_index(state::FockNumber, H::_FockSpace{FockNumber{I}}) where {I}
     iszero(state.f >> nbr_of_modes(H)) ? T(state.f) + one(T) : zero(T)
 end
 has_arithmetic_state_index(H::FermionicSpace{<:FockNumber}) = true
-internal_rep_type(H::FermionicSpace) = signed(default_fock_representation(nbr_of_modes(H)))
 function dim(H::FermionicSpace{FockNumber{I}}) where I
     d = one(fock_index_type(I)) << nbr_of_modes(H)
     d > 0 || throw(OverflowError("$(nbr_of_modes(H)) modes have more states than fit in $(fock_index_type(I))"))

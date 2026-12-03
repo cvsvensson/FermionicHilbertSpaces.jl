@@ -128,8 +128,6 @@ end
 Base.:(==)(a::BosonicState, b::BosonicState) = a.n == b.n
 Base.isless(a::BosonicState, b::BosonicState) = a.n < b.n
 Base.hash(x::BosonicState, h::UInt) = hash(x.n, h)
-internal_rep(state::BosonicState, ::AbstractHilbertSpace, ::Type{T}) where T<:Integer = T(state.n)
-physical_rep(state::T, ::Type{BosonicState}) where T<:Integer = BosonicState(Int(state))
 
 struct TruncatedBosonicHilbertSpace{M} <: AbstractAtomicHilbertSpace{BosonicState}
     mode::M
