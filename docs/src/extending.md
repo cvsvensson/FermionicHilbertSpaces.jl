@@ -78,7 +78,7 @@ the index of a state, which avoids the default dictionary lookup. A new space ty
 [`AbstractAtomicHilbertSpace`](@ref) or [`AbstractGroupedHilbertSpace`](@ref), whose docstrings list
 the methods it implements. Operators on a product space act on each group's digit
 `state_index(state, group) - 1`, so a cheap `basisstate` and `state_index` make them fast; `basisstate` checks
-bounds in a `@boundscheck` block, which the package skips for digits it reads from codes.
+bounds in a `@boundscheck` block, which the package skips for the digits of basis states.
 
 - [`AbstractBasisState`](@ref) is the supertype of basis-state types. Subtyping it lets strings
   name states, and lets constrained spaces return index `0` for states of other types.

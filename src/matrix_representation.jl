@@ -499,7 +499,8 @@ _computed_term(p::ProductOperator, coords) = KronTerm(
 )
 # The image `(state, newstate, amp)` of the state with the local digit `c` of `space`
 @inline function _local_image(op, space, precomp, c)
-    state = @inbounds basisstate(_digit_index(c, space), space) # `c` is a digit of a valid code, so `c < dim(space)`
+    # Callers pass a digit of a basis state of `space`, from a code or `state_index - 1`, so `0 <= c < dim(space)`
+    state = @inbounds basisstate(_digit_index(c, space), space)
     return (state, _apply_local_operators(op, state, space, precomp)...)
 end
 # Calls `f(row, amp)` for the entries of column `c + 1` of a factor. Row `0` is a state outside a constrained group.
