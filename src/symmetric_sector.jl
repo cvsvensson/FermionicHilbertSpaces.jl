@@ -260,7 +260,7 @@ function _apply_local_operators(op, state::OrbitRep, H::SymmetricSector, precomp
     return iszero(c) ? (state, a) : (basisstate(c, H), a)
 end
 # An output outside the parent is decided on the parent, where on a transposed parent it is not a matrix element.
-_skip_outside(outind, projection, newstate::OrbitRep, state::OrbitRep, H::_OrbitSpace) = iszero(newstate.index) ?
+_skip_outside(outind, projection::Bool, newstate::OrbitRep, state::OrbitRep, H::_OrbitSpace) = iszero(newstate.index) ?
     _skip_outside(outind, projection, newstate.state, state.state, parent(_sector(H))) : _skip_outside(outind, projection)
 # The orbit `c` of the parent basis state `t` and the amplitude `amp * ⟨c|t⟩ / ⟨n|r⟩` for the representative `r` of
 # orbit `n`, with `c == 0` and a zero amplitude for an orbit that has no state in this sector.
