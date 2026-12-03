@@ -800,3 +800,32 @@ function phase_factor_u(sp::ProductSpaceMapper)
 end
 _kron_phase_bits(sp::ProductSpaceMapper, state, ordered) =
     mapreduce((leaf, s) -> _kron_phase_bits(leaf.mapper, s, ordered), (a, b) -> (a..., b...), sp.leaves, state.states)
+
+# ─── Splitting codes by whole groups ─────────────────────────────────────────
+
+# For each state of `H`, its positions in the spaces `parts` (0 for a state that is not in a part), read from its code.
+# A part's groups must be whole groups of `H`, and its states must be indexed by the codes of its groups: then the local
+# column of its groups in a code of `H` (see `CodeLayout`) is that code. `nothing` if `H` has no codes or a part is not
+# of this kind.
+function _group_split_positions(H, parts)
+    coords = code_coordinates(H)
+    isnothing(coords) && return nothing
+    layouts = map(Hp -> _part_layout(coords, groups(H), Hp), Tuple(parts))
+    any(isnothing, layouts) && return nothing
+    return _split_positions(coords.codes, layouts)
+end
+_split_positions(codes, layouts) = [map(((digits, index),) -> _part_position(index, _local_column(digits, code)), layouts) for code in codes]
+function _part_layout(coords, spaces, Hp)
+    support = [_position_in(g, spaces) for g in groups(Hp)]
+    index = _code_index(Hp)
+    (any(iszero, support) || ismissing(index)) && return nothing
+    return _layout_digits(_code_runs(coords, spaces, support), coords), index
+end
+# The index of the states of `Hp` by the code of its groups (see `RootKeyedIndex`), `nothing` if the position of a state
+# is its code plus one, and `missing` if `Hp` is not a product of groups, or a subspace of one, with codes in `Int`.
+_code_index(Hp) = _int_codes(Hp) ? nothing : missing
+_code_index(Hp::AbstractSubspace) = _int_codes(parent(Hp)) && subspace_index(Hp) isa RootKeyedIndex ? subspace_index(Hp) : missing
+_int_codes(P::ProductSpace) = _exact_codes(P)
+_int_codes(P) = groups(P) == (P,) && dim(P) isa Int
+_part_position(::Nothing, code) = code + 1
+_part_position(index, code) = _key_position(index, code + 1)

@@ -86,7 +86,10 @@ nested_subspace_error() = ArgumentError("The parent of a subspace cannot be a su
 
 # `space` and `states`, or, when `space` is a subspace, its parent and those of `states` in it.
 unnest(space, states) = (space, states)
-unnest(space::AbstractSubspace, states) = (parent(space), collect(Iterators.filter(s -> !iszero(state_index(s, space)), states)))
+function unnest(space::AbstractSubspace, states)
+    states isa BasisStates && states.space === space && return (parent(space), subspace_states(space))
+    return (parent(space), collect(Iterators.filter(s -> !iszero(state_index(s, space)), states)))
+end
 
 subspace_key(H::AbstractSubspace) = (parent(H), subspace_states(H))
 Base.:(==)(H1::AbstractSubspace, H2::AbstractSubspace) = H1 === H2 || (_type_family(typeof(H1)) === _type_family(typeof(H2)) && subspace_key(H1) == subspace_key(H2))
