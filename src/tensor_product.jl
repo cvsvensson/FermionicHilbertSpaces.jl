@@ -1210,7 +1210,7 @@ matrix map with `sparse(op)`. It skips the states of `H` that [`partial_trace`](
 unlike `partial_trace`, does not check its input.
 """
 partial_trace((H, Hsub)::Pair{<:AbstractHilbertSpace}; kwargs...) = PartialTraceMap(H, _subsystem(Hsub, H); kwargs...)
-function partial_trace_map(H, Hsub; complement=complementary_subsystem(H, Hsub), alg=SubsystemPartialTraceAlg(), kwargs...)
+function partial_trace_map(H, Hsub; complement = complementary_subsystem(H, Hsub), alg = SubsystemPartialTraceAlg(), kwargs...)
     partial_trace_map(H, Hsub, complement, alg; kwargs...)
 end
 
