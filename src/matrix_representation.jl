@@ -380,7 +380,7 @@ function _grouped_terms(op::NCAdd, bases, space, ::Type{T}; projection = false, 
     # A group's matrix is built when it is no larger than the matrices the caller builds anyway. Without `projection`,
     # the matrix of a constrained group would throw for group states that the subspace does not contain.
     tabulated(n) = dim(spaces[n]) <= max(MAX_SUM_DIM, dim(_input_space(space))) &&
-        (projection || !(isconstrained(_input_space(space)) || isconstrained(_output_space(space))) || !isconstrained(spaces[n]))
+        (projection || space isa ProductSpace || !isconstrained(spaces[n]))
     symbolic = filter(p -> !all(tabulated, p.inds), terms)
     by_support = _sum_supports(filter(p -> all(tabulated, p.inds), terms), spaces, coords)
     # The factors of the KronTerms are sparse, so the local matrices are built sparse whatever the output format
