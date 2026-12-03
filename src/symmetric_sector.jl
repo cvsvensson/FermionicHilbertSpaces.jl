@@ -259,6 +259,9 @@ function _apply_local_operators(op, state::OrbitRep, H::SymmetricSector, precomp
     c, a = _orbit_entry(H, t, state.index, amp)
     return iszero(c) ? (state, a) : (basisstate(c, H), a)
 end
+# An output outside the parent is decided on the parent, where on a transposed parent it is not a matrix element.
+_skip_outside(outind, projection, newstate::OrbitRep, state::OrbitRep, H::_OrbitSpace) = iszero(newstate.index) ?
+    _skip_outside(outind, projection, newstate.state, state.state, parent(_sector(H))) : _skip_outside(outind, projection)
 # The orbit `c` of the parent basis state `t` and the amplitude `amp * ⟨c|t⟩ / ⟨n|r⟩` for the representative `r` of
 # orbit `n`, with `c == 0` and a zero amplitude for an orbit that has no state in this sector.
 function _orbit_entry(H::SymmetricSector, t, n, amp)
@@ -485,7 +488,7 @@ end
 
 @testitem "Symmetric sectors of a Hubbard ring" begin
     using LinearAlgebra
-    using FermionicHilbertSpaces: Relabel
+    using FermionicHilbertSpaces: Relabel, TransposedSpace
     N = 4
     T((i, σ)) = (mod1(i + 1, N), σ)
     flip((i, σ)) = (i, σ == :↑ ? :↓ : :↑)
@@ -506,6 +509,9 @@ end
     Hn = hilbert_space(f, labels, NumberConservation(3))
     Ek(cs...) = eigvals(Hermitian(representation(ham, constrain_space(Hn, (Relabel(T) => 1, cs...)), Matrix)))
     @test sort([Ek(Relabel(flip) => 1); Ek(Relabel(flip) => -1)]) ≈ Ek()
+    # On a transposed space, an output outside the parent is not a matrix element
+    pair = sum(f[i, :↑]' * f[i, :↓]' for i in 1:N)
+    @test iszero(representation(pair, TransposedSpace(constrain_space(Hn, Relabel(T) => 1))))
     @test_throws ArgumentError constrain_space(H, Relabel(flip) => 1)
 
     # ψ(T(s)) == λ ψ(s) for three fermions, where moving the modes of `s` gives `T(s)` with its sign
