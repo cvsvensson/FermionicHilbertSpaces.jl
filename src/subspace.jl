@@ -55,7 +55,7 @@ function rewrap end
 
 The position of `state` in the subspace that `index` was built for, or `0` if it is not in it.
 This is the only method a subspace index implements. It may use `parent` only through its basis
-states and `state_index`, because `add_tag` and `TransposedSpace` keep the index but replace the
+states, `state_index` and `state_key`, because `add_tag` and `TransposedSpace` keep the index but replace the
 parent.
 """
 function state_position end

@@ -1,12 +1,13 @@
 
 combine_into_group(::AbstractAtomicHilbertSpace, atoms) = only(atoms)
 combine_into_group(group_id, spaces) = length(spaces) == 1 ? only(spaces) : throw(ArgumentError("The group `$group_id` requires a single space, got $spaces."))
-# The radices of the codes of a product of groups with dimensions `dims` (see `ProductCodes`): the dimensions, as `Int`s
-# when their product fits in an `Int`, and otherwise in the wider `code_type` of their number of bits.
+# The radices of the codes of a product of groups with dimensions `dims` (see `ProductCodes`): the dimensions, as `Int`s,
+# when their product fits in an `Int`. Otherwise each is padded to a power of two in a wider `code_type`, so that digits
+# are bit fields: dividing a wide integer by another radix costs about a microsecond.
 function _code_radices(dims)
     prod(big, dims) <= typemax(Int) && return tuplemap(Int, dims)
     T = code_type(sum(d -> Base.top_set_bit(d - 1), dims))
-    return tuplemap(T, dims)
+    return tuplemap(d -> T(nextpow(2, d)), dims)
 end
 # The mixed-radix number with `digits` in `radices`, the first digit varying fastest. Base's `LinearIndices` is not
 # inferred past 32 entries.
@@ -76,8 +77,9 @@ groups(H::_ProductSpace) = H.factors
 dim(H::_ProductSpace) = tuplefoldl(*, one(eltype(H.radices)), _group_dims(H))
 atom_position(x, H::ProductSpace) = get(H.atom_index, atomic_id(x), 0)
 
-# Whether the codes of `H` are `state_index - 1`. Device copies have exact codes, and their groups have no `dim`.
-_exact_codes(H::_ProductSpace) = eltype(H.radices) === Int
+# Whether the codes of `H` (a product space or its `CodeCoordinates`) are `state_index - 1`. Device copies have exact
+# codes, and their groups have no `dim`.
+_exact_codes(H) = eltype(H.radices) === Int
 _group_dims(H::_ProductSpace) = _exact_codes(H) ? H.radices : tuplemap(g -> eltype(H.radices)(dim(g)), H.factors)
 
 basisstates(H::ProductSpace) = _exact_codes(H) ? BasisStates(H, ProductCodes(H, 0:(dim(H) - 1))) : BasisStates(H, Iterators.map(n -> basisstate(n, H), one(dim(H)):dim(H)))
@@ -122,13 +124,14 @@ Base.IndexStyle(::Type{<:ProductCodes}) = IndexLinear()
 Base.:(==)(a::ProductCodes, b::ProductCodes) = a.parent == b.parent ? a.codes == b.codes : invoke(==, Tuple{AbstractVector, AbstractVector}, a, b)
 Base.getindex(states::ProductCodes, inds::AbstractVector{<:Integer}) = ProductCodes(states.parent, states.codes[inds])
 Base.filter(f, states::ProductCodes) = ProductCodes(states.parent, filter(code -> f(_product_basisstate(code, states.parent)), states.codes))
-function _state_index(state::ProductState, H::_ProductSpace)
+_state_index(state::ProductState, H::_ProductSpace) = _encoded_key(state, _group_dims(H), H)
+state_key(state::ProductState, H::_ProductSpace) = _encoded_key(state, H.radices, H)
+function _encoded_key(state, radices, H)
     inds = _factor_indices(state, H)
-    dims = _group_dims(H)
-    T = eltype(dims)
+    T = eltype(radices)
     # `all` on a tuple of one type keeps the tuple in memory, which on a GPU is slow local memory
     mapreduce(>(0), &, inds) || return zero(T)
-    return _encode(tuplemap(i -> T(i) - one(T), inds), dims) + one(T)
+    return _encode(tuplemap(i -> T(i) - one(T), inds), radices) + one(T)
 end
 function _factor_indices(state::ProductState, H::_ProductSpace)
     length(state.states) == length(H.factors) || throw(MethodError(state_index, (state, H)))

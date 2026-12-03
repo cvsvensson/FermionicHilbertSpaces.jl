@@ -13,7 +13,7 @@ using FermionicHilbertSpaces: AbstractHilbertSpace, AbstractSubspace, Axes, Cons
     RootKeyedIndex, _SpaceMapping,
     SpinSpace, TruncatedBosonicHilbertSpace, TupleConcretizer, __concretize,
     _exact_codes, chunked_operator_indices_and_amplitudes_generic!, dim, _encoded, mat_eltype, nbr_of_modes, precomputation_before_operator_application,
-    state_index, subspace_index, subspace_states, tensor_product
+    state_index, state_key, subspace_index, subspace_states, tensor_product
 
 const GPUSparseMatrix = Union{AbstractGPUSparseMatrixCSC, AbstractGPUSparseMatrixCSR}
 
@@ -102,7 +102,7 @@ Adapt.adapt_structure(to, H::ConstrainedSpace{<:Any, <:Any, <:AbstractGPUArray})
     ConstrainedSpace(H.parent, adapt(to, H.states), adapt(to, H.index))
 # The device copy of a table index drops its unused dictionary, which has no device version.
 Adapt.adapt_structure(to, index::RootKeyedIndex) = isempty(index.table) ? index : RootKeyedIndex(adapt(to, index.table), nothing)
-_key_position(index::RootKeyedIndex{<:Any, Nothing}, k) = iszero(k) ? 0 : Int(index.table[k])
+_key_position(index::RootKeyedIndex{<:Any, Nothing}, k) = checkbounds(Bool, index.table, k) ? Int(index.table[k]) : 0
 
 # A subspace index that finds `key(state, parent)` by binary search in the sorted `keys`, for the `Dict` indices,
 # which have no device version
@@ -117,10 +117,9 @@ function SortedIndex(d::AbstractDict, key)
     perm = sortperm(ks)
     return SortedIndex(ks[perm], collect(values(d))[perm], key)
 end
-_root_key(state, parent) = state_index(state, parent)
 _state_key(state, parent) = state
 _sorted_index(index) = index
-_sorted_index(index::RootKeyedIndex) = isempty(index.table) ? SortedIndex(index.dict, _root_key) : index
+_sorted_index(index::RootKeyedIndex) = isempty(index.table) ? SortedIndex(index.dict, state_key) : index
 _sorted_index(index::AbstractDict) = SortedIndex(index, _state_key)
 function state_position(index::SortedIndex, state, parent)
     k = index.key(state, parent)

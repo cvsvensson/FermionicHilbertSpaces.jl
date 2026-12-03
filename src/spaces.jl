@@ -117,9 +117,10 @@ that is not in `H`, and throws a `MethodError` for a value of another kind.
 state_index(state, H) = _state_index(state, H)
 state_index(state::Union{AbstractString,AbstractChar}, H) = _state_index(interpret_state(state, H), H)
 
-# A key that sorts the basis states of `H` in its order and has a zero entry for other states.
-order_key(state, H) = (state_index(state, H),)
-isbasisstate(state, H) = all(!iszero, order_key(state, H))
+# A positive integer that identifies `state` among the basis states of `H` and increases in their order, `0` for a state
+# outside `H`. It is `state_index` unless a method says otherwise; on a product space it is `code + 1` (see `ProductCodes`).
+state_key(state, H) = state_index(state, H)
+isbasisstate(state, H) = !iszero(state_key(state, H))
 
 """
     hilbert_space(f, labels, [constraint])
