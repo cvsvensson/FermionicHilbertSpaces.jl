@@ -3,16 +3,16 @@ module GPUArraysExt
 using Adapt: Adapt, adapt
 using GPUArrays: GPUArrays, @allowscalar, AbstractGPUArray, AbstractGPUSparseArray, AbstractGPUSparseMatrixCSC, AbstractGPUSparseMatrixCSR, AnyGPUArray
 using KernelAbstractions: @index, @kernel, allocate, get_backend, synchronize
-using NonCommutativeProducts: NCMul
+using NonCommutativeProducts: NCAdd, NCMul, NCterms
 using SparseArrays: SparseArrays, SparseMatrixCSC
-import FermionicHilbertSpaces: _canonicalize_repr, _convert_repr_eltype, _gather_input, _repr_eltype, _skip_outside, _terms_matrix,
+import FermionicHilbertSpaces: _canonicalize_repr, _convert_repr_eltype, _gather_input, _product_terms, _repr_eltype, _skip_outside, _skip_outside_code, _terms_matrix,
     change_basis, default_indexing_alg, default_partial_trace_alg, embed, partial_trace, partial_trace!, partial_transpose, partial_transpose!,
     _key_position, push_inds_amps!, state_position
-using FermionicHilbertSpaces: AbstractHilbertSpace, AbstractSubspace, Axes, ConstrainedSpace, DeviceFermionicSpace,
-    DeviceProductSpace, FermionicSpace, NoScalarIndexingAlg, Op, ProductOperator, ProductSpace,
+using FermionicHilbertSpaces: AbstractHilbertSpace, AbstractSubspace, Axes, CodeCoordinates, ConstrainedSpace, DeviceFermionicSpace,
+    DeviceProductSpace, FermionicSpace, KronTerm, LocalOperator, NoScalarIndexingAlg, Op, ProductOperator, ProductSpace,
     RootKeyedIndex, _SpaceMapping,
-    SpinSpace, TruncatedBosonicHilbertSpace, TupleConcretizer, __concretize,
-    _exact_codes, chunked_operator_indices_and_amplitudes_generic!, dim, _encoded, mat_eltype, nbr_of_modes, precomputation_before_operator_application,
+    SpinSpace, TruncatedBosonicHilbertSpace, TupleConcretizer, __concretize, _computed_term, _input_space, _partitioned_terms,
+    _exact_codes, chunked_operator_indices_and_amplitudes_generic!, code_coordinates, dim, groups, _encoded, mat_eltype, nbr_of_modes, precomputation_before_operator_application,
     state_key, subspace_index, subspace_states, tensor_product
 
 const GPUSparseMatrix = Union{AbstractGPUSparseMatrixCSC, AbstractGPUSparseMatrixCSR}
@@ -89,7 +89,6 @@ Adapt.adapt_structure(::DeviceAdaptor, H::FermionicSpace{F}) where {F} = DeviceF
 Adapt.adapt_structure(::DeviceAdaptor, H::TruncatedBosonicHilbertSpace) = TruncatedBosonicHilbertSpace(nothing, H.dimension)
 Adapt.adapt_structure(::DeviceAdaptor, H::SpinSpace{T}) where {T} = SpinSpace{T, Nothing}(H.spin, nothing)
 function Adapt.adapt_structure(to::DeviceAdaptor, H::ProductSpace{B}) where {B}
-    H.fast_path isa Int || throw(ArgumentError("Product spaces whose groups have no internal representation as `Int` are not supported on GPUs."))
     _exact_codes(H) || throw(ArgumentError("Product spaces with more than `typemax(Int)` states are not supported on GPUs."))
     factors = adapt(to, H.factors)
     return DeviceProductSpace{B, typeof(factors), typeof(H.radices)}(factors, H.radices)
@@ -103,6 +102,11 @@ Adapt.adapt_structure(to, H::ConstrainedSpace{<:Any, <:Any, <:AbstractGPUArray})
 # The device copy of a table index drops its unused dictionary, which has no device version.
 Adapt.adapt_structure(to, index::RootKeyedIndex) = isempty(index.table) ? index : RootKeyedIndex(adapt(to, index.table), nothing)
 _key_position(index::RootKeyedIndex{<:Any, Nothing}, k) = checkbounds(Bool, index.table, k) ? Int(index.table[k]) : 0
+# The device copy of the codes of a space, which the backend's own adaptor must reach too
+Adapt.adapt_structure(to, c::CodeCoordinates) = CodeCoordinates(_adapt_codes(to, c.codes), adapt(to, c.index), c.radices)
+Adapt.adapt_structure(to::DeviceAdaptor, c::CodeCoordinates) = CodeCoordinates(_adapt_codes(to, c.codes), adapt(to, _sorted_index(c.index)), c.radices)
+_adapt_codes(to, codes) = adapt(to, codes)
+_adapt_codes(to, codes::AbstractRange) = codes
 
 # A subspace index that finds `key(state, parent)` by binary search in the sorted `keys`, for the `Dict` indices,
 # which have no device version
@@ -121,25 +125,40 @@ _state_as_key(state, parent) = state
 _sorted_index(index) = index
 _sorted_index(index::RootKeyedIndex) = isempty(index.table) ? SortedIndex(index.dict, state_key) : index
 _sorted_index(index::AbstractDict) = SortedIndex(index, _state_as_key)
-function state_position(index::SortedIndex, state, parent)
-    k = index.key(state, parent)
+state_position(index::SortedIndex, state, parent) = _key_position(index, index.key(state, parent))
+function _key_position(index::SortedIndex, k)
     i = searchsortedfirst(index.keys, k)
     return i <= length(index.keys) && isequal(index.keys[i], k) ? index.positions[i] : 0
 end
 
 ## Terms
 
+# On a space with codes every product is a term of computed factors, one entry per column
+function _product_terms(op::NCAdd, bases, space, ::GPURepr; _...)
+    terms = _partitioned_terms(NCterms(op), bases, groups(_input_space(space)))
+    coords = code_coordinates(space)
+    return isnothing(coords) ? terms : [_computed_term(p, coords) for p in terms]
+end
+
 # Terms reach the kernels as elements of a device array, so a term holding an array fails the isbits check.
 Adapt.adapt_structure(to::DeviceAdaptor, x::NCMul) = NCMul(x.coeff, adapt(to, x.factors))
 Adapt.adapt_structure(to::DeviceAdaptor, x::ProductOperator{C}) where {C} =
     ProductOperator{C}(adapt(to, x.ops), adapt(to, x.spaces), Tuple(x.inds))
+Adapt.adapt_structure(to::DeviceAdaptor, x::KronTerm) = KronTerm(adapt(to, x.factors))
+Adapt.adapt_structure(to::DeviceAdaptor, F::LocalOperator) = LocalOperator(adapt(to, F.op), adapt(to, F.space), adapt(to, F.precomp), F.radix)
+
+# The codes of a space hold arrays, so they reach the kernels as an argument instead of as the precomputation of each term
+struct KernelCoordinates end
+_kernel_precomp(precomp, coords) = precomp
+_kernel_precomp(::KernelCoordinates, coords) = coords
 
 # The terms with tuple factors and their precomputation. Terms of equal type share one device vector.
 function _device_terms(terms, H, backend)
     to = DeviceAdaptor(backend)
     prepared = map(collect(terms)) do term
         t = __concretize(term, TupleConcretizer())
-        _check_isbits(adapt(to, (t, precomputation_before_operator_application(t, H))), term)
+        precomp = t isa KronTerm ? KernelCoordinates() : precomputation_before_operator_application(t, H)
+        _check_isbits(adapt(to, (t, precomp)), term)
     end
     return Tuple(adapt(backend, collect(T, filter(x -> x isa T, prepared))) for T in unique(map(typeof, prepared)))
 end
@@ -176,21 +195,22 @@ function _skip_outside(outind, p::OutsideFlag, newstate, state, space)
     p.flag[1] = true
     return true
 end
+_skip_outside_code(p::OutsideFlag, key, key0, space) = _skip_outside(0, p, nothing, nothing, space)
 
-@kernel function _column_kernel!(sink, space, termgroups, coeff, projection)
+@kernel function _column_kernel!(sink, space, coords, termgroups, coeff, projection)
     j = @index(Global)
     iszero(coeff) || push_inds_amps!(_at_slot(sink, 1), j, j, coeff)
-    _apply_terms!(sink, space, termgroups, j, Int(!iszero(coeff)), projection)
+    _apply_terms!(sink, space, coords, termgroups, j, Int(!iszero(coeff)), projection)
 end
 # Inlined like the loop it calls: a call that is not inlined passes the terms through slow local memory
-@inline _apply_terms!(sink, space, ::Tuple{}, j, slot, projection) = nothing
-@inline function _apply_terms!(sink, space, termgroups::Tuple, j, slot, projection)
+@inline _apply_terms!(sink, space, coords, ::Tuple{}, j, slot, projection) = nothing
+@inline function _apply_terms!(sink, space, coords, termgroups::Tuple, j, slot, projection)
     terms = first(termgroups)
     for t in eachindex(terms)
         op, precomp = terms[t]
-        chunked_operator_indices_and_amplitudes_generic!(_at_slot(sink, slot + t), op, space, precomp, j:j, 0; projection)
+        chunked_operator_indices_and_amplitudes_generic!(_at_slot(sink, slot + t), op, space, _kernel_precomp(precomp, coords), j:j, 0; projection)
     end
-    return _apply_terms!(sink, space, Base.tail(termgroups), j, slot + length(terms), projection)
+    return _apply_terms!(sink, space, coords, Base.tail(termgroups), j, slot + length(terms), projection)
 end
 
 # Sorts the entries of column `j` by row and sums duplicates, in place at the start of the column. A zero row marks
@@ -240,11 +260,14 @@ function _terms_matrix(::Type{T}, terms, coeff, H::AbstractHilbertSpace, r::GPUR
     T <: Real && !(mapreduce(mat_eltype, promote_type, terms; init = Bool) <: Real) &&
         throw(ArgumentError("The element type $T cannot hold the complex matrix elements of the operator."))
     backend = r.backend
-    space = adapt(DeviceAdaptor(backend), H)
+    to = DeviceAdaptor(backend)
+    # Terms on codes read only the codes, not the space
+    space = all(t -> t isa KronTerm, terms) ? nothing : adapt(to, H)
     _check_isbits(_bits_part(space), H)
+    coords = adapt(to, code_coordinates(H))
     termgroups = _device_terms(terms, H, backend)
     flag = fill!(allocate(backend, Bool, 1), false)
-    run! = sink -> _column_kernel!(backend)(sink, space, termgroups, convert(T, coeff), OutsideFlag(flag); ndrange = dim(H))
+    run! = sink -> _column_kernel!(backend)(sink, space, coords, termgroups, convert(T, coeff), OutsideFlag(flag); ndrange = dim(H))
     M = _assemble(r, T, run!, dim(H), length(terms) + !iszero(coeff))
     !projection && @allowscalar(flag[1]) && _skip_outside(0, false)
     return M
