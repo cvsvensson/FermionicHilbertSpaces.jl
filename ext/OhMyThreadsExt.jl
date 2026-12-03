@@ -43,9 +43,9 @@ function get_nchunks(scheduler)
 end
 
 cache_operator(L::LazyOperator, input::AbstractVecOrMat) = cache_operator!(L, input)
-function cache_operator!(L::LazyOperator, input::AbstractVecOrMat)
-    _cache_matches(L, L.cache, input) && return L
-    y = _lazy_output_prototype(L, input)
+cache_operator!(L::LazyOperator, input::AbstractVecOrMat) = _cache_buffers!(L, _lazy_output_prototype(L, input))
+function _cache_buffers!(L::LazyOperator, y)
+    _cache_matches(L.cache, y) && return L
     nbuffers = Threads.nthreads()
     chnl = Channel{typeof(y)}(nbuffers)
     foreach(_ -> put!(chnl, similar(y)), 1:nbuffers)
@@ -53,12 +53,12 @@ function cache_operator!(L::LazyOperator, input::AbstractVecOrMat)
     return L
 end
 
-function _cache_matches(L, cache, input::AbstractVecOrMat)
+function _cache_matches(cache, y)
     cache isa Channel || return false
     isready(cache) || return false
     buf = fetch(cache)  # peek without taking
-    promote_type(eltype(buf), eltype(input)) == eltype(buf) || return false
-    return size(buf) == (size(L, 1), size(input)[2:end]...)
+    promote_type(eltype(buf), eltype(y)) == eltype(buf) || return false
+    return size(buf) == size(y)
 end
 
 function lazy_mul!(y::AbstractVecOrMat{T}, L::LazyOperator{<:NCAdd,<:Any,<:Any,<:TermChunking}, x::AbstractVecOrMat, α, β) where T
@@ -67,7 +67,7 @@ function lazy_mul!(y::AbstractVecOrMat{T}, L::LazyOperator{<:NCAdd,<:Any,<:Any,<
     else
         rmul!(y, β)
     end
-    cache_operator!(L, y)
+    _cache_buffers!(L, y)
     _apply_term_chunks!(y, x, L, α, L.cache)
     return _add_scalar!(y, L, x, α)
 end
@@ -95,7 +95,7 @@ function lazy_mul!(y::AbstractVecOrMat{T}, L::LazyOperator{<:Any, <:Any, <:Any, 
     else
         rmul!(y, β)
     end
-    cache_operator!(L, y)
+    _cache_buffers!(L, y)
     _apply_terms!(y, x, L.space, _lazy_terms(L), α, L.conjugate, L.projection, L.chunking, L.cache)
     return _add_scalar!(y, L, x, α)
 end
@@ -136,7 +136,7 @@ function _terms_matrix(::Type{T}, terms, coeff, space, repr::EagerDenseRepr, chu
             chunked_operator_indices_and_amplitudes_generic!(m, term, space, precomp, cols, 0; kwargs...)
         end
     end
-    iszero(coeff) || add_identity!!(m, coeff, space; kwargs...)
+    iszero(coeff) || add_identity!!(m, coeff, space)
     return m
 end
 
