@@ -668,8 +668,8 @@ abstract type AbstractPartialTraceAlg end
 """
     SubsystemPartialTraceAlg()
 
-Partial-trace algorithm that combines every basis state of the subsystem with every basis state
-of the complement. It is an option for the `alg` keyword of [`partial_trace`](@ref) and of the
+Partial-trace algorithm that visits the pairs of basis states of the full space with the same
+state of the complement. It is an option for the `alg` keyword of [`partial_trace`](@ref) and of the
 maps `partial_trace(H => Hsub)` and `embed(Hsub => H)`.
 """
 struct SubsystemPartialTraceAlg <: AbstractPartialTraceAlg end
@@ -713,19 +713,18 @@ _effective_dim(v::SparseVector, H) = nnz(v)^2
 _effective_dim(::UniformScaling, H) = dim(H)
 
 # Costs in units of one input-element visit by FullPartialTraceAlg, which visits the stored elements.
-# SubsystemPartialTraceAlg combines every subsystem state with every complement state, then visits
-# about d^2 ÷ dcomp terms, each reading the input (a binary search if `m` is sparse).
+# SubsystemPartialTraceAlg splits every state of H, then visits about d^2 ÷ dcomp terms, each reading
+# the input (a binary search if `m` is sparse).
 function default_partial_trace_alg(m::Union{AbstractVecOrMat, UniformScaling}, Hsub, H, Hcomp)
-    dsub, d, dcomp = dim(Hsub), dim(H), dim(Hcomp)
+    d, dcomp = dim(H), dim(Hcomp)
     readcost = m isa AbstractSparseArray ? 20 : 5
-    subcost = 16 * dsub * dcomp + readcost * (d^2 ÷ max(dcomp, 1))
+    subcost = 16 * d + readcost * (d^2 ÷ max(dcomp, 1))
     return subcost < _effective_dim(m, H) ? SubsystemPartialTraceAlg() : FullPartialTraceAlg()
 end
 default_partial_trace_alg(m::Union{AbstractVecOrMat, UniformScaling}, Hsub, H, ::Nothing) = dim(Hsub)^2 < _effective_dim(m, H) ? SubsystemPartialTraceAlg() : FullPartialTraceAlg()
-# Building a map, both algorithms emit the same terms, so only the states they visit differ:
-# every combination of a subsystem and a complement state, each costing about as much as
-# 8 pairs, or every pair of basis states of H.
-default_partial_trace_alg(Hsub, H, Hcomp) = 8 * dim(Hsub) * dim(Hcomp) < dim(H)^2 ? SubsystemPartialTraceAlg() : FullPartialTraceAlg()
+# Building a map, both algorithms emit the same terms, and SubsystemPartialTraceAlg visits each basis state of H once
+# instead of every pair.
+default_partial_trace_alg(Hsub, H, Hcomp) = SubsystemPartialTraceAlg()
 default_partial_trace_alg(Hsub, H, ::Nothing) = dim(Hsub)^2 < dim(H)^2 ? SubsystemPartialTraceAlg() : FullPartialTraceAlg()
 
 partial_trace_phase_factor_eltype(::AbstractAtomicHilbertSpace) = Int
@@ -742,32 +741,11 @@ that are not in `H` or `Hsub` are skipped.
 """
 function _foreach_partial_trace_term(op::F, inds, H, Hsub, complement, mapper, ::SubsystemPartialTraceAlg;
     phase_factors=true) where {F}
-    # `inds` is unused: this algorithm enumerates subsystem and complement states directly.
-    substates = basisstates(Hsub)
-    barstates = basisstates(complement)
-    (isempty(substates) || isempty(barstates)) && return nothing
-    # (K, J, w) for each state of H formed with one complement state, where w includes the phase
-    # factor σ of the pair (this state, the first such state), so that the phase factor of a pair is σ1 * conj(σ2).
-    f0 = first(substates)
-    fullstates0, amps0 = combine_states((f0, first(barstates)), mapper)
-    hits = Tuple{Int,Int,eltype(amps0)}[]
-    for fbar in barstates
-        empty!(hits)
-        ref = nothing
-        for f in substates
-            K = state_index(f, Hsub)
-            fullstates, amps = combine_states((f, fbar), mapper)
-            for (fullf, w) in zip(fullstates, amps)
-                J = state_index(fullf, H)
-                iszero(J) && continue
-                isnothing(ref) && (ref = (fullf, f))
-                σ = phase_factors ? _partial_trace_state_sign(fullf, f, ref[1], ref[2], H, Hsub) : 1
-                push!(hits, (K, J, w * σ))
-            end
-        end
-        for (K1, J1, s1) in hits, (K2, J2, s2) in hits
-            op(J1, J2, K1, K2, s1 * conj(s2))
-        end
+    return _foreach_pair_term(op, _splits_by_complement(_full_partial_trace_splits(H, Hsub, complement, mapper, phase_factors))...)
+end
+function _foreach_pair_term(op::F, entries, ranges) where {F}
+    for r in ranges, (K1, J1, s1) in view(entries, r), (K2, J2, s2) in view(entries, r)
+        op(J1, J2, K1, K2, s1 * conj(s2))
     end
     return nothing
 end
@@ -793,6 +771,9 @@ end
 # σ of f with the first state split off the same complement state, so that the phase factor of a
 # pair of states is σ1 * conj(σ2).
 function _full_partial_trace_splits(H, Hsub, complement, mapper, phase_factors)
+    # Without a cut group, the phase factors of the groups of Hsub cancel in σ, and those of the complement are 1.
+    positions = _group_split_positions(H, (Hsub, complement))
+    isnothing(positions) || return [((iszero(Kbar) ? 0 : K, Kbar, 1),) for (K, Kbar) in positions]
     refs = Vector{Union{Nothing,Tuple{eltype(basisstates(H)),eltype(basisstates(Hsub))}}}(nothing, dim(complement))
     map(basisstates(H)) do f
         substates, amps = split_state(f, mapper)
@@ -902,12 +883,9 @@ function _full_partial_trace!(mout, m, splits, H)
     end
     return mout
 end
-# Low-rank input m = U * transpose(V). The complement states that split off the same subsystem
-# states Ks form a group. With BU[k, (i, r)] = s * U[J, r] for the state J that splits into
-# (Ks[k], the i-th complement state of the group) with weight s, and BV likewise with conj(s) in
-# place of s, each group adds BU * transpose(BV) to mout[Ks, Ks].
-function _full_partial_trace!(mout, m::LowRankMatrix, splits, H)
-    # (K, J, s) for each state J that splits into (K, b), grouped by b in ranges[b] and sorted by K
+# The entries `(K, J, s)` of `splits` with K ≠ 0, where state J of `H` splits into (K, b) with weight s, and the
+# ranges of `entries` that hold each complement state b, sorted by K.
+function _splits_by_complement(splits)
     nb = maximum(((K, b, _),) -> iszero(K) ? 0 : b, Iterators.flatten(splits); init = 0)
     ptr = zeros(Int, nb + 1)
     for ss in splits, (K, b, _) in ss
@@ -924,6 +902,14 @@ function _full_partial_trace!(mout, m::LowRankMatrix, splits, H)
     end
     ranges = [ptr[b]:(ptr[b + 1] - 1) for b in 1:nb]
     foreach(r -> sort!(view(entries, r); by = first), ranges)
+    return entries, ranges
+end
+# Low-rank input m = U * transpose(V). The complement states that split off the same subsystem
+# states Ks form a group. With BU[k, (i, r)] = s * U[J, r] for the state J that splits into
+# (Ks[k], the i-th complement state of the group) with weight s, and BV likewise with conj(s) in
+# place of s, each group adds BU * transpose(BV) to mout[Ks, Ks].
+function _full_partial_trace!(mout, m::LowRankMatrix, splits, H)
+    entries, ranges = _splits_by_complement(splits)
     Kall = first.(entries)
     groups = Dict{typeof(view(Kall, 1:0)), Vector{Int}}() # Ks => the complement states in the group
     for (b, r) in pairs(ranges)
@@ -1416,6 +1402,30 @@ end
     ref = partial_trace(Matrix(L), H => Hsub; alg=FullPartialTraceAlg())
     for alg in (FullPartialTraceAlg(), SubsystemPartialTraceAlg())
         @test partial_trace(L, H => Hsub; alg) ≈ ref
+    end
+end
+
+@testitem "Partial trace of a constrained space by whole groups" begin
+    using LinearAlgebra, Random
+    import FermionicHilbertSpaces: FullPartialTraceAlg, SubsystemPartialTraceAlg
+    Random.seed!(1)
+    @fermions f
+    @spins S 1 // 2
+    Hf, S1, S2 = hilbert_space(f, 1:3), hilbert_space(S[1]), hilbert_space(S[2])
+    P = tensor_product(Hf, S1, S2)
+    H = constrain_space(P, basisstates(P)[sort(randperm(dim(P))[1:20])])
+    ψ = normalize(rand(ComplexF64, dim(H)))
+    ρ = ψ * ψ'
+    ρP = embed(ρ, H => P)
+    # The last subsystem cuts the fermionic group
+    for Hsub in (tensor_product(S2, Hf), S1, tensor_product(hilbert_space(f, [1, 3]), S1))
+        σ = partial_trace(ψ, H => Hsub)
+        @test σ ≈ partial_trace(ρP, P => Hsub)
+        A = rand(ComplexF64, dim(Hsub), dim(Hsub))
+        @test tr(A * σ) ≈ tr(embed(A, Hsub => P) * ρP)
+        @test partial_trace(H => Hsub)(ψ) ≈ σ
+        @test partial_trace(ρ, H => Hsub; alg = SubsystemPartialTraceAlg()) ≈ σ
+        @test partial_trace(ρ, H => Hsub; alg = FullPartialTraceAlg()) ≈ σ
     end
 end
 

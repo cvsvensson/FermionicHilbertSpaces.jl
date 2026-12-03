@@ -717,7 +717,9 @@ function _find_combined_states(space, spaces, mapper=state_mapper(space, spaces)
     unique(state_iterator)
 end
 
-function _find_compatible_complementary_states(H, Hsub, mapper)
+function _find_compatible_complementary_states(H, Hsub, Hcomp, mapper)
+    positions = _group_split_positions(H, (Hsub, Hcomp))
+    isnothing(positions) || return [basisstate(n, Hcomp) for n in unique(Kbar for (K, Kbar) in positions if !iszero(K))]
     split = Base.Fix2(split_state, mapper)
     split_state_iterator = if unique_split(mapper)
         Iterators.map(only ∘ first ∘ split, basisstates(H))
@@ -834,7 +836,7 @@ function complementary_subsystem(H::AbstractHilbertSpace, Hsub)
     if isconstrained(H)
         #restrict states in Hcomp to those compatible with states in Hsub
         mapper = state_mapper(H, (Hsub, Hcomp))
-        states = _find_compatible_complementary_states(H, Hsub, mapper)
+        states = _find_compatible_complementary_states(H, Hsub, Hcomp, mapper)
         return constrain_space(Hcomp, states)
     end
     return Hcomp

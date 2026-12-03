@@ -542,6 +542,13 @@ struct CodeLayout{T}
     offsets::Vector{T}
 end
 function code_layout(coords, spaces, support)
+    runs = _code_runs(coords, spaces, support)
+    T = eltype(coords.radices)
+    offsets = [sum(((s, d, l),) -> T(rem(div(i, l), d)) * s, runs) for i in 0:(prod(r -> r[2], runs; init = 1) - 1)]
+    return CodeLayout(_layout_digits(runs, coords), offsets)
+end
+# The runs `(code stride, radix, local stride)` of the groups `support`, in this order (see `CodeLayout`)
+function _code_runs(coords, spaces, support)
     T = eltype(coords.radices)
     runs = Tuple{T, Int, Int}[]
     k, localstride = 1, 1
@@ -554,15 +561,15 @@ function code_layout(coords, spaces, support)
         push!(runs, (_code_stride(coords.radices, support[k]), radix, localstride))
         k, localstride = m + 1, localstride * radix
     end
-    offsets = [sum(((s, d, l),) -> T(rem(div(i, l), d)) * s, runs) for i in 0:(localstride - 1)]
-    _exact_codes(coords) && return CodeLayout(runs, offsets)
-    return CodeLayout([(trailing_zeros(s), nextpow(2, d) - 1, l) for (s, d, l) in runs], offsets)
+    return runs
 end
+_layout_digits(runs, coords) = _exact_codes(coords) ? runs : [(trailing_zeros(s), nextpow(2, d) - 1, l) for (s, d, l) in runs]
 # The groups of a factor with a stride are consecutive, so its local column is one digit of radix `d`, their dimension.
 @inline _local_column(stride::Integer, d, code) = _split_digit(code, stride, d)
-@inline function _local_column(layout::CodeLayout, _, code)
+@inline _local_column(layout::CodeLayout, _, code) = _local_column(layout.digits, code)
+@inline function _local_column(digits::Vector{NTuple{3, Int}}, code)
     c = 0
-    for (a, b, l) in layout.digits
+    for (a, b, l) in digits
         c += _layout_digit(code, a, b) * l
     end
     return c
