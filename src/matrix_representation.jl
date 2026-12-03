@@ -723,7 +723,8 @@ function matrix_representation(op, space::AbstractHilbertSpace, repr = EagerSpar
     # The barrier keeps inference from compiling every format a runtime Symbol could select
     repr isa Symbol && return Base.inferencebarrier(matrix_representation)(op, space, _canonicalize_repr(repr); projection, chunking, kwargs...)
     format = _matrix_format(repr)
-    format isa LazyRepr || _check_matrix_size(space)
+    # A lazy operator applies to sparse vectors on any space, except for the identity, which is `I(dim)`
+    format isa LazyRepr && !trivial_operator(op) || _check_matrix_size(space)
     if trivial_operator(op)
         return _convert_repr_eltype(get_trivial_op_coeff(op) * I(dim(space)), repr)
     end

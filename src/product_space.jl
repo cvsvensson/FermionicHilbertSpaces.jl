@@ -345,6 +345,7 @@ end
         @test state_index(basisstate(n, P), P) == n
     end
     @test_throws ArgumentError representation(S[1][:z], P)
+    @test_throws ArgumentError representation(2.0 * one(S[1][:z]), P, :lazy)
     @test_throws ArgumentError constrain_space(P, s -> true)
     H = tensor_product(spins; constraint = AdditiveConstraint(1; spaces = spins, maps = fill(s -> Int(1 // 2 - s.m), N)))
     @test dim(H) == N
