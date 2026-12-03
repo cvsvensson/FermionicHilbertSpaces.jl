@@ -456,18 +456,25 @@ end
     end
 end
 
-@testitem "Tensor product of constrained factors lists their states with the first factor fastest" begin
-    using FermionicHilbertSpaces: combine_states, state_mapper
+@testitem "Order of the states of a tensor product of constrained factors" begin
+    using FermionicHilbertSpaces: combine_states, state_mapper, FixedNumberFockState
     @fermions f
     @bosons b
     @spins S 1 // 2
     Hf = hilbert_space(f, 1:3, NumberConservation(1))
     HS = hilbert_space(S, 1:3, sum(S[i][:z] for i in 1:3) => 1 // 2)
-    for Hs in ((Hf, hilbert_space(b, 1:2, 3)), (HS, Hf), (Hf, hilbert_space(f, 4:5, ParityConservation(1))))
+    Hb = hilbert_space(b, 1:2, 3)
+    Hx = hilbert_space(f, 1:3, FixedNumberFockState{1}.(basisstates(Hf)))
+    combined(H, Hs, s1, s2) = only(first(combine_states((s1, s2), state_mapper(H, Hs))))
+    # Without a constraint the first factor varies fastest
+    for Hs in ((Hf, Hb), (HS, Hf), (Hf, hilbert_space(f, 4:5, ParityConservation(1))), (Hx, Hb))
         H = tensor_product(Hs)
-        mapper = state_mapper(H, Hs)
-        @test collect(basisstates(H)) == vec([only(first(combine_states((s1, s2), mapper))) for s1 in basisstates(Hs[1]), s2 in basisstates(Hs[2])])
+        @test collect(basisstates(H)) == vec([combined(H, Hs, s1, s2) for s1 in basisstates(Hs[1]), s2 in basisstates(Hs[2])])
     end
+    # With a constraint the last factor varies fastest
+    H = tensor_product(Hf, Hb; constraint = NumberConservation(2, [Hb]))
+    HbN = constrain_space(Hb, NumberConservation(2))
+    @test collect(basisstates(H)) == [combined(H, (Hf, Hb), s1, s2) for s1 in basisstates(Hf) for s2 in basisstates(HbN)]
 end
 
 @testitem "Tensor product of a space with labelled and filtered constraints" begin

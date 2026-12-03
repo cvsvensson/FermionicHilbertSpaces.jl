@@ -87,6 +87,7 @@ function _group_codes(space, radices)
     !isnothing(coords) && coords.radices == radices && return T.(coords.codes)
     length(radices) == 1 || return nothing
     group = only(groups(space))
+    statetype(space) <: statetype(group) || return nothing
     return space == group ? (zero(T):(T(dim(group)) - one(T))) : T[state_index(s, group) - 1 for s in basisstates(space)]
 end
 default_process_result(state, spaces) = copy(state)
