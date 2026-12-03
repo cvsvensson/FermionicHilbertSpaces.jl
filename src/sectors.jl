@@ -24,7 +24,7 @@ function sector_space(space, states, sector_function, constraint)
     parent, _members = unnest(space, states)
     members = _members isa AbstractVector ? _members : collect(_members)
     positions = groupby(i -> sector_function(members[i]), eachindex(members), Int)
-    order = reduce(vcat, collect(values(positions)); init = Int[])
+    order = collect(Int, Iterators.flatten(values(positions)))
     lengths = OrderedDict{keytype(positions), Int}(qn => length(p) for (qn, p) in positions)
     return _sector_space(parent, order == eachindex(members) ? members : members[order], lengths, constraint)
 end
