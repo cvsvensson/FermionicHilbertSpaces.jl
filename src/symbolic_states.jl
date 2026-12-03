@@ -303,7 +303,7 @@ end
 
 function NonCommutativeProducts.mul_effect(a::SymbolicState, b::SymbolicState)
     if !_same_space_id(a.space, b.space)
-        group_id(a) == group_id(b) && throw(ArgumentError("Cannot multiply symbolic states on different spaces of the same group, got `$(a.space)` and `$(b.space)`."))
+        _overlaps(group_id(a), group_id(b)) && throw(ArgumentError("Cannot multiply symbolic states on different spaces of some of the same groups, got `$(a.space)` and `$(b.space)`."))
         return _group_isless(b, a) ? Swap(1) : nothing
     end
     if has_bra(a) && has_ket(b)
@@ -335,23 +335,25 @@ end
 _scaled_state(amp, state) = iszero(amp) ? 0 : NCMul(amp * 1, (state,))
 
 function NonCommutativeProducts.mul_effect(op::AbstractSym, s::SymbolicState)
-    if !(symbolic_group(op) == group_id(s.space))
+    if !_contains(group_id(s.space), symbolic_group(op))
         return _group_isless(s, op) ? Swap(1) : nothing
     end
     if !has_ket(s)
         throw(ArgumentError("Cannot act with operator $op on the left of $s"))
     end
+    _acts_by_matrices(s.space) && return _superposition(op, s, true)
     newket, amp = _apply_symbolic_operator_to_state(op, s.ket, s.space)
     return _scaled_state(amp, SymbolicState(s.space, newket, s.bra))
 end
 
 function NonCommutativeProducts.mul_effect(s::SymbolicState, op::AbstractSym)
-    if !(symbolic_group(op) == group_id(s.space))
+    if !_contains(group_id(s.space), symbolic_group(op))
         return _group_isless(op, s) ? Swap(1) : nothing
     end
     if !has_bra(s)
         throw(ArgumentError("Cannot act with operator $op on the right of $s"))
     end
+    _acts_by_matrices(s.space) && return _superposition(op, s, false)
     newbra, amp = _apply_symbolic_operator_to_state(op, s.bra, s.space; transpose=true)
     return _scaled_state(amp, SymbolicState(s.space, s.ket, newbra))
 end
@@ -421,7 +423,7 @@ function _group_operators(x::NCMul, factors)
     return ntuple(n -> (inds[n], factors[inds[n]], last(parts[n])), length(parts))
 end
 _ket_index(::SymbolicState, factors) = nothing
-_ket_index(op, factors) = findfirst(s -> s isa SymbolicState && isket(s) && symbolic_group(op) == group_id(s.space), factors)
+_ket_index(op, factors) = findfirst(s -> s isa SymbolicState && isket(s) && !_acts_by_matrices(s.space) && _contains(group_id(s.space), symbolic_group(op)), factors)
 # Operators and states of one group are separate segments, so that a segment of operators acts on a ket
 NonCommutativeProducts.atom_group(s::SymbolicState) = (group_id(s.space), :state)
 
@@ -551,6 +553,15 @@ function vector_representation(op::Union{NCMul,NCAdd}, space::AbstractHilbertSpa
 end
 # `kind` is `:kets` or `:bras`, as computed by `_operator_type`
 Base.@constprop :aggressive function _vector_representation(op::NCMul, space::AbstractHilbertSpace, repr, kind; kwargs...)
+    if kind === :mixed
+        # Operators left unevaluated on kets or bras, as on an eigenbasis that does not span its groups, act by their
+        # matrix. They commute with the states of other groups, so they are collected on their side of the states.
+        states = filter(x -> x isa SymbolicState, op.factors)
+        length(states) == length(groups(space)) && (all(isket, states) || all(isbra, states)) || throw(_mixed_error(op))
+        M = representation(NCMul(op.coeff, filter(x -> !(x isa SymbolicState), op.factors)), space; kwargs...)
+        v = vector_representation(NCMul(1, states), space, repr; kwargs...)
+        return all(isket, states) ? M * v : v * M
+    end
     symstates = op.factors
     perm = map(symstates) do state
         i = findfirst(g -> _same_space_id(g, state.space), groups(space))
@@ -608,8 +619,8 @@ end
 function representation(op, space::Union{AbstractHilbertSpace,Axes}, repr=EagerSparseRepr(); kwargs...)
     space isa Axes && _operator_axes(space)
     type = _operator_type(op)
-    if type == :kets || type == :bras
-        space isa Axes && throw(ArgumentError("A ket or bra has one axis, as in `representation(state, Axes(H))` or `representation(state, H)`."))
+    if type in (:kets, :bras, :mixed)
+        space isa Axes && throw(type == :mixed ? _mixed_error(op) : ArgumentError("A ket or bra has one axis, as in `representation(state, Axes(H))` or `representation(state, H)`."))
         return _vector_representation(op, space, _vector_format(repr), type; kwargs...)
     elseif type == :ketbras
         _repr = _matrix_format(repr)
@@ -617,8 +628,6 @@ function representation(op, space::Union{AbstractHilbertSpace,Axes}, repr=EagerS
             return _zero_matrix(space, _repr, _repr_eltype(mat_eltype(op), _repr))
         end
         return matrix_representation(op, space, repr; kwargs...)
-    elseif type == :mixed
-        throw(_mixed_error(op))
     else
         return matrix_representation(op, space, repr; kwargs...)
     end
