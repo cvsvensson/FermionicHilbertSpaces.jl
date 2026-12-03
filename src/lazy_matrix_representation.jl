@@ -68,7 +68,7 @@ end
 
 
 # The default cache, `similar(input, T, dims)`, fails for lengths that do not fit in an `Int`.
-function scimloperator(L::LazyOperator, input=Vector{eltype(L)}(undef, size(L, 2)), output=size(L, 1) == size(L, 2) ? input : _lazy_output_prototype(L, input); kwargs...)
+function scimloperator(L::LazyOperator, input=Vector{eltype(L)}(undef, size(L, 2)), output=size(L, 1) == size(L, 2) ? input : similar(input, size(L, 1)); kwargs...)
     SciMLOperators.FunctionOperator(L, input, output; ishermitian=ishermitian(L), op_adjoint=adjoint(L), isconstant=true, T=eltype(L), islinear=true, batch=true, cache=(similar(input), similar(output)), kwargs...)
 end
 
