@@ -48,13 +48,26 @@ function tensor_product(spaces; @nospecialize(constraint = NoConstraint()))
     labels = _combined_sector_constraint(spaces)
     if constraint == NoConstraint()
         !ismissing(labels) && return sector_space(space, all_states(), sector_function(labels, space), labels)
-        return constrained ? ConstrainedSpace(space, all_states()) : space
+        return constrained ? _combined_space(space, Tuple(spaces)) : space
     end
 
     constraint = supply_missing_constraint_info(constraint, space, spaces)
     supports_branch_pruning(constraint) || return constrain_states(space, constraint, all_states(), nothing, labels)
     return constrain_states(space, constraint, generate_states(spaces, constraint, space), unpruned_part(constraint), labels)
 end
+
+# Positions in a single group, such as fermions, with too many states for a lookup table follow from those in the factors,
+# as a `Dict` of the states is slow to build. Where a table fits, it is faster to look up.
+function _combined_space(space, spaces)
+    mapper = state_mapper(space, spaces)
+    states = _find_combined_states(space, spaces, mapper)
+    indexable = !(space isa ProductSpace) && unique_split(mapper) && all(H -> statetype(H) == statetype(_root(H)), spaces) &&
+        !fits_index_table(prod(big ∘ dim ∘ _root, spaces), length(states))
+    indexable || return ConstrainedSpace(space, states)
+    return ConstrainedSpace(space, states, ProductIndex(mapper, spaces))
+end
+_root(H) = H
+_root(H::AbstractSubspace) = parent(H)
 
 size_compatible(m, H) = size(m) == ntuple(_ -> dim(H), ndims(m))
 size_compatible(m, ax::Axes) = size(m) == map(dim, ax.spaces)
