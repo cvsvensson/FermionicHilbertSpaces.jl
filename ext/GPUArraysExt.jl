@@ -7,12 +7,12 @@ using NonCommutativeProducts: NCMul
 using SparseArrays: SparseArrays, SparseMatrixCSC
 import FermionicHilbertSpaces: _canonicalize_repr, _convert_repr_eltype, _gather_input, _repr_eltype, _skip_outside, _terms_matrix,
     change_basis, default_indexing_alg, default_partial_trace_alg, embed, partial_trace, partial_trace!, partial_transpose, partial_transpose!,
-    push_inds_amps!, state_position
+    _key_position, push_inds_amps!, state_position
 using FermionicHilbertSpaces: AbstractHilbertSpace, AbstractSubspace, Axes, ConstrainedSpace, DeviceFermionicSpace,
     DeviceProductSpace, FermionicSpace, NoScalarIndexingAlg, Op, ProductOperator, ProductSpace,
     RootKeyedIndex, _SpaceMapping,
     SpinSpace, TruncatedBosonicHilbertSpace, TupleConcretizer, __concretize,
-    chunked_operator_indices_and_amplitudes_generic!, dim, mat_eltype, nbr_of_modes, precomputation_before_operator_application,
+    chunked_operator_indices_and_amplitudes_generic!, dim, _encoded, mat_eltype, nbr_of_modes, precomputation_before_operator_application,
     state_index, subspace_index, subspace_states, tensor_product
 
 const GPUSparseMatrix = Union{AbstractGPUSparseMatrixCSC, AbstractGPUSparseMatrixCSR}
@@ -93,17 +93,15 @@ function Adapt.adapt_structure(to::DeviceAdaptor, H::ProductSpace{B}) where {B}
     factors = adapt(to, H.factors)
     return DeviceProductSpace{B, typeof(factors), typeof(H.lininds), typeof(H.cartinds)}(factors, H.lininds, H.cartinds)
 end
+# The states are stored as on the CPU, as codes for a product space.
 Adapt.adapt_structure(to::DeviceAdaptor, H::AbstractSubspace) =
-    ConstrainedSpace(adapt(to, parent(H)), adapt(to, subspace_states(H)), adapt(to, _sorted_index(subspace_index(H))))
+    ConstrainedSpace(adapt(to, parent(H)), adapt(to, _encoded(parent(H), subspace_states(H))), adapt(to, _sorted_index(subspace_index(H))))
 # Limited to device copies, whose arrays the backend's own adaptor must reach
 Adapt.adapt_structure(to, H::ConstrainedSpace{<:Any, <:Any, <:AbstractGPUArray}) =
     ConstrainedSpace(H.parent, adapt(to, H.states), adapt(to, H.index))
 # The device copy of a table index drops its unused dictionary, which has no device version.
 Adapt.adapt_structure(to, index::RootKeyedIndex) = isempty(index.table) ? index : RootKeyedIndex(adapt(to, index.table), nothing)
-function state_position(index::RootKeyedIndex{<:Any, Nothing}, state, parent)
-    k = state_index(state, parent)
-    return iszero(k) ? 0 : Int(index.table[k])
-end
+_key_position(index::RootKeyedIndex{<:Any, Nothing}, k) = iszero(k) ? 0 : Int(index.table[k])
 
 # A subspace index that finds `key(state, parent)` by binary search in the sorted `keys`, for the `Dict` indices,
 # which have no device version

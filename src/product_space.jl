@@ -83,9 +83,46 @@ dim(H::ProductSpace) = mapfoldl(dim, Base.Checked.checked_mul, groups(H); init =
 atom_position(x, H::ProductSpace) = get(H.atom_index, atomic_id(x), 0)
 
 # Iterates `cartinds` rather than `Iterators.product`, whose iteration allocates per state from 12 factors on
-basisstates(H::ProductSpace) = BasisStates(H, Iterators.map(I -> _product_basisstate(I, H), _index_array(H.cartinds)))
-Base.@propagate_inbounds basisstate(n::Integer, H::_ProductSpace) = _product_basisstate(_index_array(H.cartinds)[n], H)
-Base.@propagate_inbounds _product_basisstate(I::CartesianIndex, H::_ProductSpace) = ProductState(tuplemap(basisstate, Tuple(I), H.factors))
+basisstates(H::ProductSpace) = BasisStates(H, Iterators.map(I -> ProductState(tuplemap(basisstate, Tuple(I), H.factors)), _index_array(H.cartinds)))
+Base.@propagate_inbounds function basisstate(n::Integer, H::_ProductSpace)
+    @boundscheck checkbounds(Base.OneTo(tuplefoldl(*, 1, _group_dims(H))), n)
+    return _product_basisstate(n - 1, H)
+end
+# The dimensions of the groups, read from `cartinds` since the groups of a device copy have no `dim`.
+# `size(cartinds)` is not inferred past 32 factors.
+_group_dims(H::_ProductSpace) = tuplemap(length, _index_array(H.cartinds).indices)
+# The state with the code `code` (see `ProductCodes`)
+_product_basisstate(code, H::_ProductSpace) = ProductState(tuplemap((d, f) -> basisstate(d + 1, f), _code_digits(code, _group_dims(H)), H.factors))
+# The digits of `code` in the mixed radix `dims`, unrolled for any number of factors.
+@generated function _code_digits(code, dims::Tuple)
+    n = fieldcount(dims)
+    digit, stride = i -> Symbol(:digit_, i), i -> Symbol(:stride_, i)
+    body = Any[:($(stride(1)) = one(code))]
+    for i in 1:n
+        push!(body, :($(digit(i)) = _split_digit(code, $(stride(i)), dims[$i])))
+        i < n && push!(body, :($(stride(i + 1)) = $(stride(i)) * dims[$i]))
+    end
+    return Expr(:block, Expr(:meta, :inline), body..., Expr(:tuple, map(digit, 1:n)...))
+end
+# The digit of `code` with stride `stride` and radix `d`. Divisions dominate the decoding, so powers of two are shifted and masked.
+@inline function _split_digit(code, stride, d)
+    return ispow2(stride) & ispow2(d) ? (code >> trailing_zeros(stride)) & (d - one(d)) : rem(div(code, stride), d)
+end
+# The states of the product space `parent` with the codes `codes`, decoded on access. The code of a state is the sum of
+# digit × stride over the groups, where the digit is `state_index - 1` of the group's state and the stride is the product
+# of the dimensions of the groups before it, so the first group varies fastest. A position is the 1-based index of a
+# state in a space or subspace.
+struct ProductCodes{B, P, V} <: AbstractVector{B}
+    parent::P
+    codes::V
+end
+ProductCodes(parent::_ProductSpace{B}, codes) where {B} = ProductCodes{B, typeof(parent), typeof(codes)}(parent, codes)
+Base.size(states::ProductCodes) = size(states.codes)
+Base.@propagate_inbounds Base.getindex(states::ProductCodes, i::Int) = _product_basisstate(states.codes[i], states.parent)
+Base.IndexStyle(::Type{<:ProductCodes}) = IndexLinear()
+Base.:(==)(a::ProductCodes, b::ProductCodes) = a.parent == b.parent ? a.codes == b.codes : invoke(==, Tuple{AbstractVector, AbstractVector}, a, b)
+Base.getindex(states::ProductCodes, inds::AbstractVector{<:Integer}) = ProductCodes(states.parent, states.codes[inds])
+Base.filter(f, states::ProductCodes) = ProductCodes(states.parent, filter(code -> f(_product_basisstate(code, states.parent)), states.codes))
 function _state_index(state::ProductState, H::_ProductSpace)
     inds = _factor_indices(state, H)
     # `all` on a tuple of one type keeps the tuple in memory, which on a GPU is slow local memory
@@ -98,7 +135,9 @@ function _factor_indices(state::ProductState, H::_ProductSpace)
 end
 # The last factor varies slowest in the order of `H`
 order_key(state::ProductState, H::ProductSpace) = reverse(_factor_indices(state, H))
-has_arithmetic_state_index(H::ProductSpace) = all(has_arithmetic_state_index, H.factors) && !isnothing(H.lininds)
+has_arithmetic_state_index(H::ProductSpace) = all(has_arithmetic_state_index, H.factors) && _has_codes(H)
+# Whether the states have `Int` codes (see `ProductCodes`), which holds when `dim(H)` fits in an `Int`
+_has_codes(H::ProductSpace) = !isnothing(H.lininds)
 
 particle_number(state::ProductState) = sum(particle_number, atomic_factors(state))
 

@@ -127,7 +127,7 @@ end
 show_details(io, H) = nothing
 
 function show_details(io, H::SectorHilbertSpace)
-    qns = collect(keys(H.qn_to_states))
+    qns = quantumnumbers(H)
     nsectors = length(qns)
 
     if !isempty(qns)
@@ -139,14 +139,14 @@ function show_details(io, H::SectorHilbertSpace)
 
             for (i, qn) in enumerate(qns[1:edge_sectors])
                 i > 1 && print(io, ", ")
-                print(io, qn, " (", length(H.qn_to_states[qn]), "-dim)")
+                print(io, qn, " (", length(H.sectors[qn]), "-dim)")
             end
 
             print(io, ", ..., ")
 
             for (i, qn) in enumerate(qns[end-edge_sectors+1:end])
                 i > 1 && print(io, ", ")
-                print(io, qn, " (", length(H.qn_to_states[qn]), "-dim)")
+                print(io, qn, " (", length(H.sectors[qn]), "-dim)")
             end
 
             print(io, "]")
@@ -154,7 +154,7 @@ function show_details(io, H::SectorHilbertSpace)
             print(io, "\nSectors: [")
             for (i, qn) in enumerate(qns)
                 i > 1 && print(io, ", ")
-                print(io, qn, " (", length(H.qn_to_states[qn]), "-dim)")
+                print(io, qn, " (", length(H.sectors[qn]), "-dim)")
             end
             print(io, "]")
 

@@ -26,23 +26,23 @@ function _reserve_remaining!(accumulator, capacity, k, N, extra)
 end
 
 # The number of entries that the terms push for the columns `incols`, or `nothing` if a term can't tell in advance
-_nentries(term, incols) = nothing
+_nentries(term, precomp, incols) = nothing
 function _known_length(precomps, incols)
     total = 0
-    for (term, _) in precomps
-        n = _nentries(term, incols)
+    for (term, precomp) in precomps
+        n = _nentries(term, precomp, incols)
         isnothing(n) && return nothing
         total += n
     end
     return total
 end
 
-_total_nentries(term, N) = nothing
+_total_nentries(term, precomp, N) = nothing
 # An upper bound on the stored entries of the `N` columns of a matrix, `typemax(Int)` if a term can't tell in advance
 function _max_stored_entries(precomps, coeff, N)
     total = iszero(coeff) ? 0 : N
-    for (term, _) in precomps
-        n = _total_nentries(term, N)
+    for (term, precomp) in precomps
+        n = _total_nentries(term, precomp, N)
         isnothing(n) && return typemax(Int)
         total += n
     end

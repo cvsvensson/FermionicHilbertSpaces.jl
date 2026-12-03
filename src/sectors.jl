@@ -4,34 +4,35 @@
 Hilbert space whose basis is grouped into sectors labeled by quantum numbers.
 Use `quantumnumbers`, `sector`, and `indices` to access individual sectors.
 """
-struct SectorHilbertSpace{B,P,Q,C,I} <: AbstractSubspace{B,P}
-    parent::P
-    ordered_basis_states::Vector{B}
-    qn_to_states::OrderedDict{Q,Vector{B}}
+struct SectorHilbertSpace{B, P, Q, C, S} <: AbstractSubspace{B, P}
+    space::S
+    sectors::OrderedDict{Q, UnitRange{Int}}
     constraint::C
-    index::I
-    SectorHilbertSpace{B,P,Q,C,I}(parent, ordered_basis_states, qn_to_states, constraint, index) where {B,P,Q,C,I} = new{B,P,Q,C,I}(parent, ordered_basis_states, qn_to_states, constraint, index)
+    SectorHilbertSpace{B, P, Q, C, S}(space, sectors, constraint) where {B, P, Q, C, S} = new{B, P, Q, C, S}(space, sectors, constraint)
 end
-SectorHilbertSpace(parent, ordered_basis_states, qn_to_states, constraint, index) = SectorHilbertSpace{eltype(ordered_basis_states),typeof(parent),keytype(qn_to_states),typeof(constraint),typeof(index)}(parent, ordered_basis_states, qn_to_states, constraint, index)
-SectorHilbertSpace(::AbstractSubspace, ordered_basis_states, qn_to_states, constraint, index) = throw(nested_subspace_error())
-SectorHilbertSpace(space, ordered_basis_states, qn_to_states, constraint) = SectorHilbertSpace(space, ordered_basis_states, qn_to_states, constraint, build_subspace_index(constraint, space, ordered_basis_states))
+# `space` is a `ConstrainedSpace` whose states are ordered by sector, and `sectors[qn]` are the positions of sector `qn`.
+SectorHilbertSpace(space::AbstractSubspace{B, P}, sectors::OrderedDict{Q}, constraint) where {B, P, Q} = SectorHilbertSpace{B, P, Q, typeof(constraint), typeof(space)}(space, sectors, constraint)
 
-Base.parent(H::SectorHilbertSpace) = H.parent
-subspace_states(H::SectorHilbertSpace) = H.ordered_basis_states
-subspace_index(H::SectorHilbertSpace) = H.index
-subspace_key(H::SectorHilbertSpace) = (parent(H), H.ordered_basis_states, H.qn_to_states)
-rewrap(H::SectorHilbertSpace, parent) = SectorHilbertSpace(parent, H.ordered_basis_states, H.qn_to_states, H.constraint, H.index)
-map_parent(f, H::SectorHilbertSpace) = SectorHilbertSpace(f(parent(H)), H.ordered_basis_states, H.qn_to_states, map_spaces(f, H.constraint), H.index)
+Base.parent(H::SectorHilbertSpace) = parent(H.space)
+subspace_states(H::SectorHilbertSpace) = subspace_states(H.space)
+subspace_index(H::SectorHilbertSpace) = subspace_index(H.space)
+subspace_key(H::SectorHilbertSpace) = (H.space, H.sectors)
+rewrap(H::SectorHilbertSpace, parent) = SectorHilbertSpace(rewrap(H.space, parent), H.sectors, H.constraint)
+map_parent(f, H::SectorHilbertSpace) = SectorHilbertSpace(map_parent(f, H.space), H.sectors, map_spaces(f, H.constraint))
 
 function sector_space(space, states, sector_function, constraint)
-    B = statetype(space)
     parent, members = unnest(space, states)
-    if members isa Vector{B} && !isempty(members) && allequal(sector_function, members)
-        qn = sector_function(first(members))
-        ismissing(qn) || return _sector_space(parent, OrderedDict(qn => members), constraint)
-    end
-    _qntostates = groupby(sector_function, members, B)
-    _sector_space(parent, _qntostates, constraint)
+    members = members isa AbstractVector ? members : collect(members)
+    positions = groupby(i -> sector_function(members[i]), eachindex(members), Int)
+    order = collect(Iterators.flatten(values(positions)))
+    lengths = OrderedDict{keytype(positions), Int}(qn => length(p) for (qn, p) in positions)
+    return _sector_space(parent, order == eachindex(members) ? members : members[order], lengths, constraint)
+end
+# The space of `states`, which hold the sectors in the order of `lengths`, a dictionary from each label to the size of its sector
+function _sector_space(space, states, lengths, constraint)
+    stops = cumsum(collect(values(lengths)))
+    sectors = OrderedDict{keytype(lengths), UnitRange{Int}}(qn => (stop - n + 1):stop for ((qn, n), stop) in zip(lengths, stops))
+    return SectorHilbertSpace(ConstrainedSpace(space, states; constraint), sectors, constraint)
 end
 function _group(f::F, itr, ::Type{B}) where {F,B}
     K = nonmissingtype(Base.promote_op(f, eltype(itr)))
@@ -54,11 +55,6 @@ function groupby(f::F, itr, ::Type{B}; sortkeys = :auto) where {F, B}
     return OrderedDict{K,Vector{B}}(k => d[k] for k in ks)
 end
 
-function _sector_space(space, qn_to_states::OrderedDict{Q,<:AbstractVector{B}}, constraint) where {Q,B}
-    ordered_states::Vector{B} = length(qn_to_states) == 1 ? only(values(qn_to_states)) : vcat(values(qn_to_states)...)
-    SectorHilbertSpace(space, ordered_states, qn_to_states, constraint)
-end
-
 
 """
     quantumnumbers(H)
@@ -67,7 +63,7 @@ Return the quantum-number labels that define the sectors of `H`, sorted in incre
 when they can be compared. For parity this is `[-1, 1]`: odd before even.
 For spaces without sector structure, this returns `(nothing,)`.
 """
-quantumnumbers(H::SectorHilbertSpace) = collect(keys(H.qn_to_states))
+quantumnumbers(H::SectorHilbertSpace) = collect(keys(H.sectors))
 quantumnumbers(::AbstractHilbertSpace) = (nothing,)
 
 """
@@ -91,11 +87,7 @@ sector(::Nothing, H::AbstractHilbertSpace, constraint = NoConstraint()) = constr
 sector(qn::Nothing, H::SectorHilbertSpace, constraint = NoConstraint()) = constrain_space(parent(H), constraint, _sector_states(qn, H))
 sector(qn::Tuple, H::SectorHilbertSpace{<:Any, <:Any, <:AbstractVector}, constraint = NoConstraint()) = sector(collect(qn), H, constraint)
 
-function _sector_states(qn, H::SectorHilbertSpace)
-    states = get(H.qn_to_states, qn, nothing)
-    isnothing(states) && throw(ArgumentError("Unknown quantum number, got `$qn`; the available quantum numbers are `$(quantumnumbers(H))`"))
-    states
-end
+_sector_states(qn, H::SectorHilbertSpace) = subspace_states(H)[qn_indices(qn, H)]
 
 """
     sectors(H, constraint=NoConstraint())
@@ -206,7 +198,7 @@ end
 
 function space_indices(Hsub::AbstractHilbertSpace, H::SectorHilbertSpace)
     # `Hsub` is a sector of `H` when it equals `sector(qn, H)` for some `qn`
-    qn = Hsub isa ConstrainedSpace && parent(Hsub) == parent(H) ? findfirst(isequal(subspace_states(Hsub)), H.qn_to_states) : nothing
+    qn = Hsub isa ConstrainedSpace && parent(Hsub) == parent(H) ? findfirst(r -> subspace_states(Hsub) == subspace_states(H)[r], H.sectors) : nothing
     isnothing(qn) ? space_indices_generic(Hsub, H) : qn_indices(qn, H)
 end
 space_indices(Hsub::AbstractHilbertSpace, H::AbstractHilbertSpace) = space_indices_generic(Hsub, H)
@@ -241,12 +233,9 @@ indices(qn::AbstractHilbertSpace, H::AbstractHilbertSpace) = space_indices(qn, H
 indices(Hsub::AbstractHilbertSpace, H::SectorHilbertSpace) = space_indices(Hsub, H)
 indices(qn::Q, H::SectorHilbertSpace{B,P,Q}) where {B,P,Q} = qn_indices(qn, H)
 function qn_indices(qn, H::SectorHilbertSpace)
-    _sector_states(qn, H)
-    dims = cumsum([length(H.qn_to_states[qn]) for qn in collect(quantumnumbers(H))])
-    qn_index = findfirst(isequal(qn), collect(quantumnumbers(H)))
-    start_index = qn_index == 1 ? 1 : dims[qn_index-1] + 1
-    end_index = dims[qn_index]
-    start_index:end_index
+    range = get(H.sectors, qn, nothing)
+    isnothing(range) && throw(ArgumentError("Unknown quantum number, got `$qn`; the available quantum numbers are `$(quantumnumbers(H))`"))
+    return range
 end
 qn_indices(qn::Tuple, H::SectorHilbertSpace{<:Any, <:Any, <:AbstractVector}) = qn_indices(collect(qn), H)
 indices(::Nothing, H::AbstractHilbertSpace) = 1:dim(H)

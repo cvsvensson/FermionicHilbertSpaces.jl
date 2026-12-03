@@ -48,7 +48,7 @@ end
 lazy_precomputation(op, space; _...) = precomputation_before_operator_application(op, space)
 function lazy_precomputation(op::NCAdd, space; projection)
     bases = group_ids(space)
-    terms = length(bases) == 1 ? NCterms(op) : _split_diagonals(_product_terms(op, bases, space, EagerSparseRepr(); projection), MAX_TABLE_SIZE)
+    terms = length(bases) == 1 ? NCterms(op) : _grouped_terms(op, bases, space, Missing; projection)
     return _precomputed_terms(terms, space)
 end
 
@@ -162,8 +162,8 @@ end
 
 # For a dense input, the entries of a `KronTerm` are visited factor by factor over the stored entries, with the
 # identities between the factors as ranges of indices, instead of column by column. This skips empty columns.
-function chunked_operator_indices_and_amplitudes_generic!(acc::MulAccumulator{<:AbstractVecOrMat}, term::KronTerm, space::AbstractHilbertSpace, precomp, input_inds, col_offset; kwargs...)
-    return _kron_mul!(acc, term.factors, dim(space), 0, 0, true, input_inds)
+function chunked_operator_indices_and_amplitudes_generic!(acc::MulAccumulator{<:AbstractVecOrMat}, term::KronTerm, space::AbstractHilbertSpace, coords::FullCodes, input_inds, col_offset; kwargs...)
+    return _kron_mul!(acc, term.factors, length(coords.codes), 0, 0, true, input_inds)
 end
 # The entries of `amp * kron(…, A_2, I, A_1, I)` on `n` states in the columns `cols ⊆ col+1:col+n`, offset by `row` and `col`.
 function _kron_mul!(acc, factors, n, row, col, amp, cols)
@@ -443,6 +443,52 @@ end
     @test lazy_matches(1im * f[1]' * f[:a] + hc + 0.5im * f[1]' * f[1] + b' * b, H2)
 end
 
+@testitem "Operators on constrained product spaces" begin
+    using LinearAlgebra
+    using FermionicHilbertSpaces: open_system, dissipator
+    # The reference is the matrix on the parent restricted to the states of `H`
+    function reference(op, H)
+        idx = [state_index(s, parent(H)) for s in basisstates(H)]
+        return representation(op, parent(H))[idx, idx]
+    end
+    function agrees(op, H; projection)
+        M = reference(op, H)
+        L = representation(op, H, :lazy; projection)
+        v = randn(ComplexF64, dim(H))
+        return representation(op, H; projection) ≈ M && L * v ≈ M * v && L' * v ≈ M' * v
+    end
+    @spins S 1 // 2
+    @fermions f
+    N = 4
+    Hf = hilbert_space(f, 1:2)
+    H = tensor_product(Hf, (hilbert_space(S[k]) for k in 1:N)...; constraint = NumberConservation(1, [Hf]) * (sum(S[k][:z] for k in 1:N) => 0))
+    ring = sum(S[k][:x] * S[mod1(k + 1, N)][:x] + S[k][:y] * S[mod1(k + 1, N)][:y] + 0.5 * S[k][:z] * S[mod1(k + 1, N)][:z] for k in 1:N)
+    op = ring + 0.3 * (f[1]' * f[2] + hc) + f[1]' * f[1] * S[1][:z] + 0.2 * S[2][:z]
+    @test agrees(op, H; projection = false)
+    @test agrees(op, H; projection = true)
+
+    leaving = ring + S[1][:+]
+    @test agrees(leaving, H; projection = true)
+    @test_throws ArgumentError representation(leaving, H)
+    @test_throws ArgumentError representation(leaving, H, :lazy) * ones(dim(H))
+
+    Hsectors = hilbert_space(S, 1:N, sum(S[k][:z] for k in 1:N) => -1:1)
+    @test agrees(ring, Hsectors; projection = false)
+    @test agrees(ring + S[2][:+], Hsectors; projection = true)
+
+    # Terms on groups whose matrix is too large to be summed
+    @bosons b
+    Hb = tensor_product(hilbert_space(b[1], 70), hilbert_space(b[2], 70); constraint = NumberConservation(60))
+    @test agrees(b[1]' * b[2] + hc + b[1]' * b[1], Hb; projection = false)
+    # A group too large to tabulate
+    Hfb = tensor_product(hilbert_space(f, 1:13), hilbert_space(b[1], 3); constraint = NumberConservation(1))
+    @test agrees(sum(f[k]' * f[k + 1] + hc for k in 1:12) + f[1]' * b[1] + hc + b[1]' * b[1], Hfb; projection = false)
+
+    Hlr, _, _, left, right = open_system(hilbert_space(S, 1:3, sum(S[k][:z] for k in 1:3) => 1 // 2))
+    ham = sum(S[k][:+] * S[k + 1][:-] + hc for k in 1:2) + 0.3 * S[1][:z]
+    @test agrees(-1im * (left(ham) - right(ham)) + sum(dissipator(S[k][:z]) for k in 1:3), Hlr; projection = false)
+end
+
 @testitem "lazy mul! on product spaces" begin
     using LinearAlgebra
     @spins S 1 // 2
@@ -461,11 +507,11 @@ end
     v, w = randn(ComplexF64, dim(H)), randn(ComplexF64, dim(H))
     @test mul!(copy(w), L', v, 0.3im, -0.7) ≈ 0.3im * (M' * v) - 0.7 * w
 
-    # A space too large to hold a vector of its dimension. The states with spins 14:40 up are the first ones.
+    # A space too large to hold a vector of its dimension, with a term on distant spins. The states with spins 14:40 down are the first ones.
     using SparseArrays
     heisenberg = sum(S[j][:]'S[j + 1][:] for j in 1:12)
-    M = representation(heisenberg, hilbert_space(S, 1:13))
-    L = representation(heisenberg, hilbert_space(S, 1:40), :lazy)
+    M = representation(heisenberg - 0.5 * S[1][:z], hilbert_space(S, 1:13))
+    L = representation(heisenberg + S[1][:z] * S[39][:z], hilbert_space(S, 1:40), :lazy)
     v = randn(size(M, 1))
     y = L * sparsevec(eachindex(v), v, size(L, 2))
     @test nnz(y) <= length(v) && y[eachindex(v)] ≈ M * v

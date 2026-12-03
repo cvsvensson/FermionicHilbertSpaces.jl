@@ -1,21 +1,32 @@
 struct ConstrainedSpace{B,H,S,I} <: AbstractSubspace{B,H}
     parent::H
-    states::S
+    states::S # the codes of the states when the parent is a product space with codes; `subspace_states` decodes them
     index::I
     ConstrainedSpace{B,H,S,I}(parent, states, index) where {B,H,S,I} = new{B,H,S,I}(parent, states, index)
 end
 
 function ConstrainedSpace(space, states; constraint = NoConstraint())
     parent, members = unnest(space, states)
-    stored = _stored_states(members)
-    ConstrainedSpace(parent, stored, build_subspace_index(constraint, parent, stored))
+    stored = _encoded(parent, _stored_states(members))
+    return ConstrainedSpace(parent, stored, build_subspace_index(constraint, parent, _decoded(parent, stored)))
 end
-ConstrainedSpace(space::H, states::S, index) where {H,S} = ConstrainedSpace{eltype(states),H,S,typeof(index)}(space, states, index)
+ConstrainedSpace(space::H, states::S, index) where {H, S} = ConstrainedSpace{eltype(_decoded(space, states)), H, S, typeof(index)}(space, states, index)
 ConstrainedSpace(::AbstractSubspace, states, index) = throw(nested_subspace_error())
 
+_encoded(parent, states) = states
+function _encoded(parent::ProductSpace, states)
+    states isa ProductCodes && states.parent == parent && return states.codes
+    (!_has_codes(parent) || !all(s -> s isa statetype(parent), states)) && return states
+    codes = Int[state_index(s, parent) - 1 for s in states]
+    return any(<(0), codes) ? states : codes
+end
+_decoded(parent, states) = states
+_decoded(parent::_ProductSpace, codes::AbstractVector{<:Integer}) = ProductCodes(parent, codes)
+
 Base.parent(H::ConstrainedSpace) = H.parent
-subspace_states(H::ConstrainedSpace) = H.states
+subspace_states(H::ConstrainedSpace) = _decoded(H.parent, H.states)
 subspace_index(H::ConstrainedSpace) = H.index
+subspace_key(H::ConstrainedSpace) = (H.parent, H.states)
 rewrap(H::ConstrainedSpace, parent) = ConstrainedSpace(parent, H.states, H.index)
 
 constrain_space(space::AbstractHilbertSpace, ::NoConstraint) = space
@@ -50,10 +61,12 @@ function constrain_states(space, constraint, states, unchecked = nothing, labels
     if supports_sector_grouping(constraint) && supports_filtering(constraint)
         return sector_space(space, states, sector_function(constraint, space), constraint)
     elseif supports_filtering(unchecked)
-        return ConstrainedSpace(space, collect(Iterators.filter(filter_function(unchecked, space), states)); constraint)
+        return ConstrainedSpace(space, _filter_states(filter_function(unchecked, space), states); constraint)
     end
     return ConstrainedSpace(space, states; constraint)
 end
+_filter_states(f, states) = collect(Iterators.filter(f, states))
+_filter_states(f, states::AbstractVector) = filter(f, states)
 sector_labels(space) = missing
 sector_labels(space::SectorHilbertSpace) = something(space.constraint, missing)
 # The factors of `constraint` that the branch pruning of `generate_states` does not enforce.
@@ -164,14 +177,15 @@ function root_keyed_index(space, states)
     return isnothing(fill_positions!(positions, space, states)) ? nothing : RootKeyedIndex(table, dict)
 end
 function fill_positions!(positions, space, states)
-    for (i, state) in enumerate(states)
-        k = state_index(state, space)
+    for (i, k) in enumerate(_parent_keys(states, space))
         iszero(k) && return nothing
-        iszero(get(positions, k, 0)) || throw(_duplicate_state_error(state))
+        iszero(get(positions, k, 0)) || throw(_duplicate_state_error(states[i]))
         positions[k] = i
     end
     return positions
 end
+_parent_keys(states, space) = Iterators.map(state -> state_index(state, space), states)
+_parent_keys(states::ProductCodes, space) = Iterators.map(code -> code + 1, states.codes)
 # The position of each of `states`, which must appear once each.
 function position_dict(states)
     d = Dict{eltype(states),Int}()
@@ -192,10 +206,9 @@ struct RootKeyedIndex{V, D}
     table::V
     dict::D
 end
-function state_position(index::RootKeyedIndex, state, parent)
-    k = state_index(state, parent)
-    return checkbounds(Bool, index.table, k) ? Int(index.table[k]) : _dict_position(index.dict, k)
-end
+state_position(index::RootKeyedIndex, state, parent) = _key_position(index, state_index(state, parent))
+# The position of the state with the parent `state_index` `k`
+_key_position(index::RootKeyedIndex, k) = checkbounds(Bool, index.table, k) ? Int(index.table[k]) : _dict_position(index.dict, k)
 # Out of line: an inlined `Dict` lookup made the table lookups slower.
 @noinline _dict_position(dict, k) = get(dict, k, 0)
 state_position(d::Dict, state, parent) = get(d, state, 0)
