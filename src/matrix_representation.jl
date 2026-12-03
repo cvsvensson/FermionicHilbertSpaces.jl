@@ -1309,6 +1309,7 @@ end
     cases = [
         (sum(S[k][:+] for k in 1:6), Hspin, hilbert_space(S, 1:6, Sz => 1), hilbert_space(S, 1:6, Sz => 0), false),
         (sum(S[k][:+] for k in 1:6), Hspin, hilbert_space(S, 1:6, Sz => 1:2), hilbert_space(S, 1:6, Sz => 0), false),
+        (S[1][:+] * S[2][:+] + S[1][:-] * S[2][:-], Hspin, hilbert_space(S, 1:6, Sz => 1), hilbert_space(S, 1:6, Sz => -1), false),
         (b[1]' + 0.5 * b[2]' * b[3]' * b[3] + 0.1, Hb, hilbert_space(b, 1:3, 4, NumberConservation(3)), hilbert_space(b, 1:3, 4, NumberConservation(2)), true),
         (S[1][:+] * S[2][:z] + 0.3, Hspin, hilbert_space(S, 1:6, Sz => -1:1), Hspin, true),
     ]
