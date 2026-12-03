@@ -1402,22 +1402,20 @@ end
 
 @testitem "Partial trace of a constrained space by whole groups" begin
     using LinearAlgebra, Random
-    import FermionicHilbertSpaces: FullPartialTraceAlg, SubsystemPartialTraceAlg
+    import FermionicHilbertSpaces: FullPartialTraceAlg, SubsystemPartialTraceAlg, matrix_representation
     Random.seed!(1)
     @fermions f
+    @fermions g
     @spins S 1 // 2
-    Hf, S1, S2 = hilbert_space(f, 1:3), hilbert_space(S[1]), hilbert_space(S[2])
-    P = tensor_product(Hf, S1, S2)
+    Hf, Hg, S1 = hilbert_space(f, 1:2), hilbert_space(g, 1:2), hilbert_space(S[1])
+    P = tensor_product(Hf, S1, Hg)
     H = constrain_space(P, basisstates(P)[sort(randperm(dim(P))[1:20])])
     ψ = normalize(rand(ComplexF64, dim(H)))
     ρ = ψ * ψ'
-    ρP = embed(ρ, H => P)
-    # The last subsystem cuts the fermionic group
-    for Hsub in (tensor_product(S2, Hf), S1, tensor_product(hilbert_space(f, [1, 3]), S1))
+    # The second subsystem cuts the fermionic group of f
+    for (Hsub, op) in ((tensor_product(Hg, Hf), g[1]' * f[2]), (tensor_product(hilbert_space(f, [2]), Hg), f[2]' * g[1]))
         σ = partial_trace(ψ, H => Hsub)
-        @test σ ≈ partial_trace(ρP, P => Hsub)
-        A = rand(ComplexF64, dim(Hsub), dim(Hsub))
-        @test tr(A * σ) ≈ tr(embed(A, Hsub => P) * ρP)
+        @test tr(matrix_representation(op, Hsub) * σ) ≈ tr(matrix_representation(op, H; projection = true) * ρ)
         @test partial_trace(H => Hsub)(ψ) ≈ σ
         @test partial_trace(ρ, H => Hsub; alg = SubsystemPartialTraceAlg()) ≈ σ
         @test partial_trace(ρ, H => Hsub; alg = FullPartialTraceAlg()) ≈ σ
