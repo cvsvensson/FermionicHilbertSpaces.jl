@@ -1300,7 +1300,7 @@ end
 
 @testitem "Operators between sectors of one parent" begin
     using LinearAlgebra, SparseArrays, OhMyThreads
-    using FermionicHilbertSpaces: Axes, StateChunking, change_basis
+    using FermionicHilbertSpaces: Axes, StateChunking, LazyRepr, change_basis
     @spins S 1 // 2
     @bosons b
     Sz = sum(S[k][:z] for k in 1:6)
@@ -1322,6 +1322,8 @@ end
         @test representation(op, Axes(Hout, Hin); projection, chunking = StateChunking(DynamicScheduler())) == blk
         @test L * v ≈ blk * v && L' * w ≈ blk' * w && transpose(L) * w ≈ transpose(blk) * w
         @test representation(op, Axes(Hout, Hin), :lazy; projection, chunking = StateChunking(DynamicScheduler())) * v ≈ blk * v
+        X = randn(dim(Hin), 2)
+        @test representation(op, Axes(Hout, Hin), LazyRepr(X); projection) * X ≈ blk * X
     end
     @test size(representation(Sz, Axes(hilbert_space(S, 1:6, Sz => 10), Hspin); projection = true)) == (0, 64)
 end
