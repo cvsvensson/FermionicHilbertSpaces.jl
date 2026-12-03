@@ -498,6 +498,12 @@ end
     L = representation(hop, Hm, :lazy)
     v = randn(dim(Hm))
     @test representation(hop, Hm) ≈ M && L * v ≈ M * v && L' * v ≈ M * v
+    # Hopping over 8 spins, summed on the two spins only, and a term that leaves the sector
+    hop8 = sum(T[k][:+] * T[mod1(k + 8, N)][:-] + hc for k in 1:N)
+    M8 = [mod(a - b, N) in (8, N - 8) ? 2.0 : 0.0 for a in magnon, b in magnon]
+    L8 = representation(hop8 + T[1][:+], Hm, :lazy; projection = true)
+    @test representation(hop8 + T[1][:+], Hm; projection = true) ≈ M8 && L8 * v ≈ M8 * v
+    @test_throws ArgumentError representation(T[1][:+], Hm)
 end
 
 @testitem "lazy mul! on product spaces" begin

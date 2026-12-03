@@ -9,17 +9,6 @@ function _code_radices(dims)
     T = code_type(sum(d -> Base.top_set_bit(d - 1), dims))
     return tuplemap(d -> T(nextpow(2, d)), dims)
 end
-# The mixed-radix number with `digits` in `radices`, the first digit varying fastest. Base's `LinearIndices` is not
-# inferred past 32 entries.
-function _encode(digits::NTuple{N, T}, radices::NTuple{N, T}) where {N, T}
-    code, stride = zero(T), one(T)
-    for n in 1:N
-        code += digits[n] * stride
-        stride *= radices[n]
-    end
-    return code
-end
-
 """
     ProductState(states::Tuple)
 
@@ -129,12 +118,20 @@ Base.getindex(states::ProductCodes, inds::AbstractVector{<:Integer}) = ProductCo
 Base.filter(f, states::ProductCodes) = ProductCodes(states.parent, filter(code -> f(_product_basisstate(code, states.parent)), states.codes))
 _state_index(state::ProductState, H::_ProductSpace) = _encoded_key(state, _group_dims(H), H)
 state_key(state::ProductState, H::_ProductSpace) = _encoded_key(state, H.radices, H)
+# The mixed-radix number of the group indices of `state` in `radices`, the first group varying fastest, plus one; `0` for a
+# state outside `H`. Base's `LinearIndices` is not inferred past 32 groups.
 function _encoded_key(state, radices, H)
     inds = _factor_indices(state, H)
     T = eltype(radices)
     # `all` on a tuple of one type keeps the tuple in memory, which on a GPU is slow local memory
     mapreduce(>(0), &, inds) || return zero(T)
-    return _encode(tuplemap(i -> T(i) - one(T), inds), radices) + one(T)
+    digits = tuplemap(i -> T(i) - one(T), inds)
+    key, stride = one(T), one(T)
+    for n in eachindex(digits)
+        key += digits[n] * stride
+        stride *= radices[n]
+    end
+    return key
 end
 function _factor_indices(state::ProductState, H::_ProductSpace)
     length(state.states) == length(H.factors) || throw(MethodError(state_index, (state, H)))

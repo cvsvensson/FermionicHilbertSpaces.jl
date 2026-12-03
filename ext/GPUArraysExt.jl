@@ -117,10 +117,10 @@ function SortedIndex(d::AbstractDict, key)
     perm = sortperm(ks)
     return SortedIndex(ks[perm], collect(values(d))[perm], key)
 end
-_state_key(state, parent) = state
+_state_as_key(state, parent) = state
 _sorted_index(index) = index
 _sorted_index(index::RootKeyedIndex) = isempty(index.table) ? SortedIndex(index.dict, state_key) : index
-_sorted_index(index::AbstractDict) = SortedIndex(index, _state_key)
+_sorted_index(index::AbstractDict) = SortedIndex(index, _state_as_key)
 function state_position(index::SortedIndex, state, parent)
     k = index.key(state, parent)
     i = searchsortedfirst(index.keys, k)

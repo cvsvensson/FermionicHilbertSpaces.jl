@@ -122,7 +122,7 @@ end
 """
     dim(H)
 
-Return the Hilbert-space dimension of `H`, i.e. the number of basis states. Throws an `OverflowError` if the dimension overflows its integer type. A product space with more than `typemax(Int)` states gives a wider integer.
+Return the Hilbert-space dimension of `H`, i.e. the number of basis states. A product space with more than `typemax(Int)` states and a fermionic space of more than 62 modes give a wider integer. A fermionic space whose Fock states are stored in an integer type too narrow for its modes throws an `OverflowError`.
 """
 dim(H::AbstractHilbertSpace) = Int(length(basisstates(H)))
 

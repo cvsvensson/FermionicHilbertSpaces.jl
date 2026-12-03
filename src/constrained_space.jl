@@ -19,10 +19,10 @@ function _encoded(parent::ProductSpace, states)
     states isa ProductCodes && states.parent == parent && return states.codes
     B = statetype(parent)
     all(s -> s isa B || same_state_kind(s, B), states) || return states
-    keys = eltype(parent.radices)[state_key(s, parent) for s in states]
-    i = findfirst(iszero, keys)
+    codes = eltype(parent.radices)[state_key(s, parent) for s in states]
+    i = findfirst(iszero, codes)
     isnothing(i) || throw(ArgumentError("The state `$(states[i])` is not a basis state of the space."))
-    return keys .-= true
+    return codes .-= true
 end
 _decoded(parent, states) = states
 _decoded(parent::_ProductSpace, codes::AbstractVector{<:Integer}) = ProductCodes(parent, codes)
