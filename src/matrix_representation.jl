@@ -532,10 +532,11 @@ _code_shift(stride::Integer, row, c) = (row - 1 - c) * stride
 _code_shift(layout, row, c) = layout.offsets[row] - layout.offsets[c + 1]
 
 # Where a factor on the groups `support` of a product space finds its local state in a code: the local column is the
-# sum of digits `(a, b, local stride)`, and `offsets[i]` is the code of local state `i` with zero digits on the other
-# groups. On exact codes a digit is a run of consecutive groups with `(code stride, radix)`. On padded codes it is the bit
-# field `(shift, mask)` of one group, as dividing a wide integer is slow. A layout lets a subspace sum the terms on groups
-# that are not consecutive, such as long-range couplings, and apply them in one pass instead of one per term.
+# sum of the digits of runs of consecutive groups, `(a, b, local stride)` each, and `offsets[i]` is the code of local
+# state `i` with zero digits on the other groups. A run continues past a group only if the group is not padded, so its
+# digit is the local column on the run. On exact codes a digit is `(code stride, radix)`, and on padded codes it is the
+# bit field `(shift, mask)`, as dividing a wide integer is slow. A layout lets a subspace sum the terms on groups that are
+# not consecutive, such as long-range couplings, and apply them in one pass instead of one per term.
 struct CodeLayout{T}
     digits::Vector{NTuple{3, Int}}
     offsets::Vector{T}
@@ -546,7 +547,7 @@ function code_layout(coords, spaces, support)
     k, localstride = 1, 1
     while k <= length(support)
         m = k
-        while _exact_codes(coords) && m < length(support) && support[m + 1] == support[m] + 1
+        while m < length(support) && support[m + 1] == support[m] + 1 && coords.radices[support[m]] == dim(spaces[support[m]])
             m += 1
         end
         radix = prod(n -> dim(spaces[n]), support[k]:support[m])
@@ -555,7 +556,7 @@ function code_layout(coords, spaces, support)
     end
     offsets = [sum(((s, d, l),) -> T(rem(div(i, l), d)) * s, runs) for i in 0:(localstride - 1)]
     _exact_codes(coords) && return CodeLayout(runs, offsets)
-    return CodeLayout([(trailing_zeros(s), Int(coords.radices[n]) - 1, l) for ((s, _, l), n) in zip(runs, support)], offsets)
+    return CodeLayout([(trailing_zeros(s), nextpow(2, d) - 1, l) for (s, d, l) in runs], offsets)
 end
 # The groups of a factor with a stride are consecutive, so its local column is one digit of radix `d`, their dimension.
 @inline _local_column(stride::Integer, d, code) = _split_digit(code, stride, d)
