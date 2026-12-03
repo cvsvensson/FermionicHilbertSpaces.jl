@@ -48,7 +48,7 @@ function tensor_product(spaces; @nospecialize(constraint = NoConstraint()))
     labels = _combined_sector_constraint(spaces)
     if constraint == NoConstraint()
         !ismissing(labels) && return sector_space(space, all_states(), sector_function(labels, space), labels)
-        return constrained ? _combined_space(space, Tuple(spaces)) : space
+        return constrained ? _combined_space(space, spaces) : space
     end
 
     constraint = supply_missing_constraint_info(constraint, space, spaces)
@@ -57,14 +57,15 @@ function tensor_product(spaces; @nospecialize(constraint = NoConstraint()))
 end
 
 # Positions in a single group, such as fermions, with too many states for a lookup table follow from those in the factors,
-# as a `Dict` of the states is slow to build. Where a table fits, it is faster to look up.
+# as a `Dict` of the states is slow to build. Where a table fits, it is faster to look up. A `ProductSpace` stores codes,
+# whose `RootKeyedIndex` the code arithmetic of `matrix_representation` needs.
 function _combined_space(space, spaces)
     mapper = state_mapper(space, spaces)
     states = _find_combined_states(space, spaces, mapper)
     indexable = !(space isa ProductSpace) && unique_split(mapper) && all(H -> statetype(H) == statetype(_root(H)), spaces) &&
-        !fits_index_table(prod(big ∘ dim ∘ _root, spaces), length(states))
+        !fits_index_table(dim(space), length(states))
     indexable || return ConstrainedSpace(space, states)
-    return ConstrainedSpace(space, states, ProductIndex(mapper, spaces))
+    return ConstrainedSpace(space, states, ProductIndex(mapper, Tuple(spaces)))
 end
 _root(H) = H
 _root(H::AbstractSubspace) = parent(H)

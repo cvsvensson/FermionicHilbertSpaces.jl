@@ -443,7 +443,8 @@ end
     Hint = hilbert_space(f, 1:4, [FockNumber(6), FockNumber(1), FockNumber(2)])
     Hsparse = hilbert_space(f, 1:20, NumberConservation(1))
     Hpair = tensor_product(Hsparse, hilbert_space(f, 21:40, NumberConservation(1)))
-    for H in (Hsector, Hconstrained, Hprod_sector, Hlarge, Hint, Hsparse, Hpair, TransposedSpace(Hsector), add_tag(Hsector, :x), add_tag(Hconstrained, :x), add_tag(Hpair, :x))
+    Hswapped = tensor_product(hilbert_space(f, 21:40, NumberConservation(1)), Hsparse)
+    for H in (Hsector, Hconstrained, Hprod_sector, Hlarge, Hint, Hsparse, Hpair, Hswapped, TransposedSpace(Hsector), add_tag(Hsector, :x), add_tag(Hconstrained, :x), add_tag(Hpair, :x))
         @test all(state_index(basisstate(i, H), H) == i for i in 1:dim(H))
     end
     @test state_index(statetype(Hsector)(0), Hsector) == 0
