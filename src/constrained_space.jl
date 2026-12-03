@@ -172,12 +172,12 @@ function root_keyed_index(space, states)
     has_arithmetic_state_index(space) || return nothing
     B = statetype(space)
     (eltype(states) == B || all(state -> same_state_kind(state, B), states)) || return nothing
-    ks = collect(_parent_keys(states, space))
+    ks = _parent_keys(states, space)
     any(iszero, ks) && return nothing
     maxkey = maximum(ks; init = 0)
     use_table = maxkey <= min(INDEX_TABLE_RATIO * length(states), INDEX_TABLE_MAX_LENGTH)
-    table, dict = zeros(Int32, use_table ? Int(maxkey) : 0), Dict{eltype(ks), Int}()
-    fill_positions!(use_table ? table : sizehint!(dict, length(ks)), ks, states)
+    table, dict = zeros(Int32, use_table ? Int(maxkey) : 0), Dict{typeof(maxkey), Int}()
+    fill_positions!(use_table ? table : sizehint!(dict, length(states)), ks, states)
     return RootKeyedIndex(table, dict)
 end
 function fill_positions!(positions, keys, states)
