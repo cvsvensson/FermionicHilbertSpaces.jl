@@ -82,7 +82,10 @@ atom_position(x, H::ProductSpace) = get(H.atom_index, atomic_id(x), 0)
 _exact_codes(H) = eltype(H.radices) === Int
 _group_dims(H::_ProductSpace) = _exact_codes(H) ? H.radices : tuplemap(g -> eltype(H.radices)(dim(g)), H.factors)
 
-basisstates(H::ProductSpace) = _exact_codes(H) ? BasisStates(H, ProductCodes(H, 0:(dim(H) - 1))) : BasisStates(H, Iterators.map(n -> basisstate(n, H), one(dim(H)):dim(H)))
+function basisstates(H::ProductSpace)
+    _exact_codes(H) || throw(ArgumentError("A product space with $(dim(H)) states is too large to list its states; constrain it with a constraint that prunes the search."))
+    return BasisStates(H, ProductCodes(H, 0:(dim(H) - 1)))
+end
 Base.@propagate_inbounds function basisstate(n::Integer, H::_ProductSpace)
     dims = _group_dims(H)
     @boundscheck 1 <= n <= tuplefoldl(*, one(eltype(dims)), dims) || throw(BoundsError(H, n))
@@ -342,6 +345,7 @@ end
         @test state_index(basisstate(n, P), P) == n
     end
     @test_throws ArgumentError representation(S[1][:z], P)
+    @test_throws ArgumentError constrain_space(P, s -> true)
     H = tensor_product(spins; constraint = AdditiveConstraint(1; spaces = spins, maps = fill(s -> Int(1 // 2 - s.m), N)))
     @test dim(H) == N
     @test all(state_index(basisstate(n, H), H) == n for n in 1:dim(H))
