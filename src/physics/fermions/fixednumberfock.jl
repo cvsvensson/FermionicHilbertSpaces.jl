@@ -29,7 +29,7 @@ end
 FockNumber(f::FixedNumberFockState) = focknbr_from_site_indices(f.sites)
 FockNumber{I}(f::FixedNumberFockState) where I = FockNumber{I}(focknbr_from_site_indices(f.sites, I))
 FixedNumberFockState{N}(f::FixedNumberFockState{N}) where {N} = f
-Base.convert(::Type{FixedNumberFockState{N}}, f::FockNumber) where {N} = FixedNumberFockState{N}(f)
+Base.convert(::Type{FixedNumberFockState{N}}, f::FockNumber) where {N} = interpret_state(f, FixedNumberFockState{N})
 _state_index(f::FixedNumberFockState, H::_FockSpace{FockNumber{I}}) where {I} = _state_index(FockNumber{I}(f), H)
 FixedNumberFockState(f::FockNumber) = FixedNumberFockState{count_ones(f)}(f)
 function FixedNumberFockState{N}(f::FockNumber) where N
@@ -210,6 +210,9 @@ end
     for n in 0:1
         @test representation(op, Axes(Hx(n + 1), Hx(n))) ≈ representation(op, Axes(Hk(n + 1), Hk(n)))
     end
+    # `f[1]'` maps the vacuum out of the zero-particle space
+    @spin s 1 // 2
+    @test_throws ArgumentError representation(f[1]' * s[:+] + hc, tensor_product(Hx(0), hilbert_space(s)))
 end
 
 @testitem "Vector tensor product of fixed-number states with reordered modes" begin
