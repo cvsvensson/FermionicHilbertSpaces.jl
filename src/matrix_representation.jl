@@ -372,32 +372,38 @@ function _grouped_terms(op::NCAdd, bases, space, ::Type{T}; projection = false, 
     tabulated(n) = dim(spaces[n]) <= max(MAX_SUM_DIM, dim(_input_space(space))) &&
         (projection || !(space isa AbstractSubspace) || !isconstrained(spaces[n]))
     symbolic = filter(p -> !all(tabulated, p.inds), terms)
-    by_support = _sum_supports(filter(p -> all(tabulated, p.inds), terms), spaces, coords)
+    # A sum on all groups would be the whole matrix, which the caller then builds a second time
+    maxdim = min(MAX_SUM_DIM, dim(_input_space(space)) ÷ 2)
+    by_support = _sum_supports(filter(p -> all(tabulated, p.inds), terms), spaces, coords, maxdim)
     # The factors of the KronTerms are sparse, so the local matrices are built sparse whatever the output format
     local_repr = EagerSparseRepr{T}()
-    sums = [_support_sum(ps, support, spaces, local_repr; tree_split, projection, kwargs...) for (support, ps) in by_support if _summable(support, spaces, coords)]
-    rest = Any[p for (support, ps) in by_support if !_summable(support, spaces, coords) for p in ps]
+    sums = [_support_sum(ps, support, spaces, local_repr; tree_split, projection, kwargs...) for (support, ps) in by_support if _summable(support, spaces, coords, maxdim)]
+    rest = Any[p for (support, ps) in by_support if !_summable(support, spaces, coords, maxdim) for p in ps]
     return _split_diagonals([sums; _kron_terms(rest, spaces, local_repr; projection, kwargs...); symbolic], diagonal_dim)
 end
 # The products `prodops` by the support of their sum: the groups from their first to their last group, or their own
-# groups when the matrix on that range has more than `MAX_SUM_DIM` columns. Products on fewer groups join the smallest
+# groups when the matrix on that range has more than `maxdim` columns. Products on fewer groups join the smallest
 # summable support that contains theirs.
-function _sum_supports(prodops, spaces, coords)
+function _sum_supports(prodops, spaces, coords, maxdim)
     by_support = Dict{Vector{Int}, Vector{Any}}()
     for prodop in prodops
         range = collect(first(prodop.inds):last(prodop.inds))
-        push!(get!(() -> [], by_support, _support_dim(spaces, range) <= MAX_SUM_DIM ? range : prodop.inds), prodop)
+        push!(get!(() -> [], by_support, _support_dim(spaces, range) <= maxdim ? range : prodop.inds), prodop)
     end
-    for support in sort!(collect(keys(by_support)); by = s -> _support_dim(spaces, s))
-        targets = [t for t in keys(by_support) if t != support && support ⊆ t && _summable(t, spaces, coords)]
-        isempty(targets) || append!(by_support[argmin(t -> _support_dim(spaces, t), targets)], pop!(by_support, support))
+    supports = sort!([(_support_dim(spaces, s), s) for s in keys(by_support)])
+    targets = [(d, t) for (d, t) in supports if _summable(d, t, coords, maxdim)]
+    for (d, support) in supports
+        i = findfirst(((_, t),) -> t != support && support ⊆ t && haskey(by_support, t), targets)
+        isnothing(i) || append!(by_support[last(targets[i])], pop!(by_support, support))
     end
     return by_support
 end
-_support_dim(spaces, support) = prod(n -> big(dim(spaces[n])), support)
+# Only compared with limits of at most `MAX_SUM_DIM`, so a float product is exact enough and cannot overflow
+_support_dim(spaces, support) = prod(n -> Float64(dim(spaces[n])), support; init = 1.0)
 # On full codes, `_kron_mul!` and the counting fold of `_foldl_columns` read the local state of each factor with a
 # stride, so a sum on groups that are not consecutive needs listed codes.
-_summable(support, spaces, coords) = _support_dim(spaces, support) <= MAX_SUM_DIM && (_contiguous(support) || !(coords isa FullCodes))
+_summable(support, spaces, coords, maxdim) = _summable(_support_dim(spaces, support), support, coords, maxdim)
+_summable(d::Float64, support, coords, maxdim) = d <= maxdim && (_contiguous(support) || !(coords isa FullCodes))
 # The sum of the products `prodops` on the sorted groups `support`, as a `KronTerm` with one factor
 function _support_sum(prodops, support, spaces, repr; tree_split, kwargs...)
     A = _sum_matrices([_support_matrix(p, support, spaces, repr; kwargs...) for p in prodops], repr; tree_split)
