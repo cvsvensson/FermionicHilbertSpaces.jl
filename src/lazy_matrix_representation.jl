@@ -487,6 +487,23 @@ end
     Hlr, _, _, left, right = open_system(hilbert_space(S, 1:3, sum(S[k][:z] for k in 1:3) => 1 // 2))
     ham = sum(S[k][:+] * S[k + 1][:-] + hc for k in 1:2) + 0.3 * S[1][:z]
     @test agrees(-1im * (left(ham) - right(ham)) + sum(dissipator(S[k][:z]) for k in 1:3), Hlr; projection = false)
+
+    # One magnon on a ring of spins 1, whose product space has more than `typemax(Int)` states
+    @spins T 1
+    N = 70
+    Hm = hilbert_space(T, 1:N, sum(T[k][:z] for k in 1:N) => N - 1)
+    hop = sum(T[k][:+] * T[mod1(k + 1, N)][:-] + hc for k in 1:N)
+    magnon = [findfirst(t -> t.m == 0, s.states) for s in basisstates(Hm)]
+    M = [mod(a - b, N) in (1, N - 1) ? 2.0 : 0.0 for a in magnon, b in magnon]
+    L = representation(hop, Hm, :lazy)
+    v = randn(dim(Hm))
+    @test representation(hop, Hm) ≈ M && L * v ≈ M * v && L' * v ≈ M * v
+    # Hopping over 8 spins, summed on the two spins only, and a term that leaves the sector
+    hop8 = sum(T[k][:+] * T[mod1(k + 8, N)][:-] + hc for k in 1:N)
+    M8 = [mod(a - b, N) in (8, N - 8) ? 2.0 : 0.0 for a in magnon, b in magnon]
+    L8 = representation(hop8 + T[1][:+], Hm, :lazy; projection = true)
+    @test representation(hop8 + T[1][:+], Hm; projection = true) ≈ M8 && L8 * v ≈ M8 * v
+    @test_throws ArgumentError representation(T[1][:+], Hm)
 end
 
 @testitem "lazy mul! on product spaces" begin

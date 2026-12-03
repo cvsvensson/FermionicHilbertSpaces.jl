@@ -344,17 +344,19 @@ end
 const MAX_SUM_DIM = 2^12
 # The codes of the states of a space (see `ProductCodes`) and the index of their positions, keyed by `code + 1`.
 # `nothing` for a space without codes.
-struct CodeCoordinates{V, I}
+struct CodeCoordinates{V, I, R}
     codes::V
     index::I
+    radices::R
 end
 # The coordinates of a product space: all codes `0:dim-1`, at the positions `code + 1`
 const FullCodes = CodeCoordinates{<:AbstractUnitRange, Nothing}
 code_coordinates(space) = nothing
-code_coordinates(space::ProductSpace) = CodeCoordinates(0:(dim(space) - 1), nothing)
+# On a product space with more than `typemax(Int)` states, positions are not `code + 1`
+code_coordinates(space::ProductSpace) = _exact_codes(space) ? CodeCoordinates(0:(dim(space) - 1), nothing, space.radices) : nothing
 code_coordinates(space::AbstractSubspace) = _code_coordinates(subspace_states(space), subspace_index(space))
 _code_coordinates(states, index) = nothing
-_code_coordinates(states::ProductCodes, index::RootKeyedIndex) = CodeCoordinates(states.codes, index)
+_code_coordinates(states::ProductCodes, index::RootKeyedIndex) = CodeCoordinates(states.codes, index, states.parent.radices)
 _position(::FullCodes, code) = code + 1
 _position(coords::CodeCoordinates, code) = _key_position(coords.index, code + 1)
 # The terms of `op` on the groups of `space`, as `KronTerm`s with factors of element type `T` acting on the codes of its
@@ -377,9 +379,10 @@ function _grouped_terms(op::NCAdd, bases, space, ::Type{T}; projection = false, 
     by_support = _sum_supports(filter(p -> all(tabulated, p.inds), terms), spaces, coords, maxdim)
     # The factors of the KronTerms are sparse, so the local matrices are built sparse whatever the output format
     local_repr = EagerSparseRepr{T}()
-    sums = [_support_sum(ps, support, spaces, local_repr; tree_split, projection, kwargs...) for (support, ps) in by_support if _summable(support, spaces, coords, maxdim)]
+    sums = [(_support_sum(ps, support, spaces, local_repr; tree_split, projection, kwargs...), support) for (support, ps) in by_support if _summable(support, spaces, coords, maxdim)]
+    sums = [KronTerm(((A, _layout(coords, spaces, support)),)) for (A, support) in _split_diagonals(sums, spaces, diagonal_dim)]
     rest = Any[p for (support, ps) in by_support if !_summable(support, spaces, coords, maxdim) for p in ps]
-    return _split_diagonals([sums; _kron_terms(rest, spaces, local_repr; projection, kwargs...); symbolic], diagonal_dim)
+    return [sums; _kron_terms(rest, coords, spaces, local_repr; projection, kwargs...); symbolic]
 end
 # The products `prodops` by the support of their sum: the groups from their first to their last group, or their own
 # groups when the matrix on that range has more than `maxdim` columns. Products on fewer groups join the smallest
@@ -404,16 +407,17 @@ _support_dim(spaces, support) = prod(n -> Float64(dim(spaces[n])), support; init
 # stride, so a sum on groups that are not consecutive needs listed codes.
 _summable(support, spaces, coords, maxdim) = _summable(_support_dim(spaces, support), support, coords, maxdim)
 _summable(d::Float64, support, coords, maxdim) = d <= maxdim && (_contiguous(support) || !(coords isa FullCodes))
-# The sum of the products `prodops` on the sorted groups `support`, as a `KronTerm` with one factor
+# The sparse sum of the products `prodops` on the sorted groups `support`
 function _support_sum(prodops, support, spaces, repr; tree_split, kwargs...)
     A = _sum_matrices([_support_matrix(p, support, spaces, repr; kwargs...) for p in prodops], repr; tree_split)
-    return KronTerm(((convert(SparseMatrixCSC, A), _sum_layout(spaces, support)),))
+    return convert(SparseMatrixCSC, A)
 end
 _product_terms(op::NCAdd, bases, space, repr::Union{EagerDenseRepr, EagerSparseRepr}; kwargs...) =
     _grouped_terms(op, bases, space, _repr_eltype(Missing, repr); diagonal_dim = dim(_input_space(space)), kwargs...)
 _contiguous(support) = last(support) - first(support) + 1 == length(support)
-# Where a sum on the sorted groups `support` finds its local state in a code
-_sum_layout(spaces, support) = _contiguous(support) ? _stride(spaces, first(support)) : code_layout(spaces, support)
+# Where a matrix on the sorted groups `support` finds its local state in a code. A stride needs consecutive groups with
+# exact codes, as it reads the radix from the size of the matrix.
+_layout(coords, spaces, support) = _exact_codes(coords) && _contiguous(support) ? _code_stride(coords.radices, first(support)) : code_layout(coords, spaces, support)
 # The matrix of `prodop` on the sorted groups `support`
 function _support_matrix(prodop, support, spaces, repr; kwargs...)
     matrices = map(support) do n
@@ -422,56 +426,54 @@ function _support_matrix(prodop, support, spaces, repr; kwargs...)
     end
     return _kron_groups(matrices, map(n -> searchsortedfirst(support, n), prodop.inds), repr)
 end
-_stride(spaces, n) = prod(m -> dim(spaces[m]), 1:(n - 1); init = 1)
+_code_stride(radices, n) = prod(m -> radices[m], 1:(n - 1); init = one(eltype(radices)))
 # The products `prodops` as `KronTerm`s with a factor per group. Products that differ only in their factor on the first
 # group are one term.
-function _kron_terms(prodops, spaces, repr; kwargs...)
+function _kron_terms(prodops, coords, spaces, repr; kwargs...)
     products = OrderedDict{Any, Vector{Any}}()
     for p in prodops
         push!(get!(() -> [], products, (p.inds, map(op -> op.factors, Base.tail(p.ops)))), p)
     end
-    return [_kron_term(ps, spaces, repr; kwargs...) for ps in values(products)]
+    return [_kron_term(ps, coords, spaces, repr; kwargs...) for ps in values(products)]
 end
 # The sum of the products `prodops`, which differ only in their factor on the first group
-function _kron_term(prodops, spaces, repr; kwargs...)
+function _kron_term(prodops, coords, spaces, repr; kwargs...)
     matrix(op, n) = _term_matrix_representation(op, spaces[n], repr, NoChunking(); kwargs...)
     p = first(prodops)
     inds = Tuple(p.inds)
     A1 = sum(q -> prod(op -> op.coeff, Base.tail(q.ops); init = true) * matrix(first(q.ops), first(inds)), prodops)
     rest = map((op, n) -> matrix(NCMul(one(op.coeff), op.factors), n), Base.tail(p.ops), Base.tail(inds))
-    factors = map((A, n) -> (convert(SparseMatrixCSC, A), _stride(spaces, n)), (A1, rest...), inds)
+    factors = map((A, n) -> (convert(SparseMatrixCSC, A), _layout(coords, spaces, n:n)), (A1, rest...), inds)
     T = mapreduce(eltype ∘ first, promote_type, factors)
     return KronTerm(map(((A, r),) -> (convert(SparseMatrixCSC{T, Int}, A), r), factors))
 end
-# `terms` with the diagonals of the terms with one factor added into diagonal terms on ranges of groups, since the
-# entries that several such terms share are mostly on the diagonal. A range grows while its dimension stays at most
-# `maxdim`, so neighbouring terms share one diagonal.
-function _split_diagonals(terms, maxdim)
-    sums = sort!([only(t.factors) for t in terms if _is_consecutive_sum(t)]; by = last)
-    isempty(sums) && return terms
-    T = mapreduce(eltype ∘ first, promote_type, sums)
-    diagonals = Tuple{Vector{T}, Int}[]
-    for (A, r) in sums
-        n = r * size(A, 1)
-        iszero(n) && continue
-        (isempty(diagonals) || n ÷ last(diagonals[end]) > maxdim) && push!(diagonals, (zeros(T, size(A, 1)), r))
-        d, s = diagonals[end]
-        if length(d) * s < n
-            d = repeat(d, n ÷ (length(d) * s))
-            diagonals[end] = (d, s)
+# The sums `(A, s)` on the sorted groups `s`, with the diagonals of the sums on consecutive groups added into diagonal
+# matrices on ranges of groups, since the entries that several sums share are mostly on the diagonal. A range grows
+# while its dimension stays at most `maxdim`, so neighbouring sums share one diagonal.
+function _split_diagonals(sums, spaces, maxdim)
+    ranged = sort!(filter(_contiguous ∘ last, sums); by = first ∘ last)
+    isempty(ranged) && return sums
+    T = mapreduce(eltype ∘ first, promote_type, ranged)
+    rangedim(r) = prod(n -> dim(spaces[n]), r; init = 1)
+    diagonals = Tuple{Vector{T}, UnitRange{Int}}[]
+    for (A, s) in ranged
+        iszero(size(A, 1)) && continue
+        (isempty(diagonals) || rangedim(first(last(diagonals[end])):last(s)) > maxdim) && push!(diagonals, (zeros(T, size(A, 1)), first(s):last(s)))
+        d, r = diagonals[end]
+        if last(r) < last(s)
+            d, r = repeat(d, rangedim((last(r) + 1):last(s))), first(r):last(s)
+            diagonals[end] = (d, r)
         end
-        reshape(d, r ÷ s, size(A, 1), :) .+= transpose(Vector(diag(A)))
+        reshape(d, rangedim(first(r):(first(s) - 1)), size(A, 1), :) .+= transpose(Vector(diag(A)))
     end
-    rest = filter(!_is_consecutive_sum, terms)
-    return [[KronTerm(((A - Diagonal(diag(A)), r),)) for (A, r) in sums]; [KronTerm(((sparse(Diagonal(d)), s),)) for (d, s) in diagonals]; rest]
+    return [[(A - Diagonal(diag(A)), s) for (A, s) in ranged]; [(sparse(Diagonal(d)), r) for (d, r) in diagonals]; filter(!_contiguous ∘ last, sums)]
 end
 # The term kron(…, A_2, I, A_1, I) of a sum, with identities on the groups that no factor acts on. Each pair `(A, r)` in
 # the tuple `factors` is a square matrix on one group or a range of groups, and the stride `r` of the first of them (the
-# product of the dimensions of the groups before it), or a `CodeLayout` for a matrix on groups that are not consecutive.
+# product of the dimensions of the groups before it), or a `CodeLayout` (see `_layout`).
 struct KronTerm{F <: Tuple}
     factors::F
 end
-_is_consecutive_sum(t) = t isa KronTerm{<:Tuple{Tuple{Any, Int}}}
 mat_eltype(term::KronTerm) = eltype(first(first(term.factors)))
 precomputation_before_operator_application(::KronTerm, space::AbstractHilbertSpace) = code_coordinates(space)
 function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, space::AbstractHilbertSpace, coords, input_inds, col_offset; projection = false, _...)
@@ -536,36 +538,43 @@ _code_shift(stride::Integer, row, c) = (row - 1 - c) * stride
 _code_shift(layout, row, c) = layout.offsets[row] - layout.offsets[c + 1]
 
 # Where a factor on the groups `support` of a product space finds its local state in a code: the local column is the
-# sum of the digits of the runs of consecutive groups, `(stride, radix, local stride)` each, and `offsets[i]` is the
-# code of local state `i` with zero digits on the other groups. It lets a subspace sum the terms on groups that are not
-# consecutive, such as long-range couplings, and apply them in one pass instead of one per term.
-struct CodeLayout
-    runs::Vector{NTuple{3, Int}}
-    offsets::Vector{Int}
+# sum of the digits of runs of consecutive groups, `(a, b, local stride)` each, and `offsets[i]` is the code of local
+# state `i` with zero digits on the other groups. A run continues past a group only if the group is not padded, so its
+# digit is the local column on the run. On exact codes a digit is `(code stride, radix)`, and on padded codes it is the
+# bit field `(shift, mask)`, as dividing a wide integer is slow. A layout lets a subspace sum the terms on groups that are
+# not consecutive, such as long-range couplings, and apply them in one pass instead of one per term.
+struct CodeLayout{T}
+    digits::Vector{NTuple{3, Int}}
+    offsets::Vector{T}
 end
-function code_layout(spaces, support)
-    runs = NTuple{3, Int}[]
+function code_layout(coords, spaces, support)
+    T = eltype(coords.radices)
+    runs = Tuple{T, Int, Int}[]
     k, localstride = 1, 1
     while k <= length(support)
         m = k
-        while m < length(support) && support[m + 1] == support[m] + 1
+        while m < length(support) && support[m + 1] == support[m] + 1 && coords.radices[support[m]] == dim(spaces[support[m]])
             m += 1
         end
         radix = prod(n -> dim(spaces[n]), support[k]:support[m])
-        push!(runs, (_stride(spaces, support[k]), radix, localstride))
+        push!(runs, (_code_stride(coords.radices, support[k]), radix, localstride))
         k, localstride = m + 1, localstride * radix
     end
-    return CodeLayout(runs, [sum(((s, d, l),) -> rem(div(i, l), d) * s, runs) for i in 0:(localstride - 1)])
+    offsets = [sum(((s, d, l),) -> T(rem(div(i, l), d)) * s, runs) for i in 0:(localstride - 1)]
+    _exact_codes(coords) && return CodeLayout(runs, offsets)
+    return CodeLayout([(trailing_zeros(s), nextpow(2, d) - 1, l) for (s, d, l) in runs], offsets)
 end
 # The groups of a factor with a stride are consecutive, so its local column is one digit of radix `d`, their dimension.
 @inline _local_column(stride::Integer, d, code) = _split_digit(code, stride, d)
 @inline function _local_column(layout::CodeLayout, _, code)
     c = 0
-    for (s, d, l) in layout.runs
-        c += _split_digit(code, s, d) * l
+    for (a, b, l) in layout.digits
+        c += _layout_digit(code, a, b) * l
     end
     return c
 end
+_layout_digit(code::Int, stride, radix) = _split_digit(code, stride, radix)
+_layout_digit(code, shift, mask) = (code >> shift) % Int & mask
 operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, space, precomp; kwargs...) =
     chunked_operator_indices_and_amplitudes_generic!(accumulator, term, space, precomp, 1:dim(space), 0; kwargs...)
 # `_terms_matrix` builds the sum of the terms: `KronTerm`s on spaces with codes for the eager formats, and the symbolic
@@ -732,6 +741,8 @@ function matrix_representation(op, space::AbstractHilbertSpace, repr = EagerSpar
     # The barrier keeps inference from compiling every format a runtime Symbol could select
     repr isa Symbol && return Base.inferencebarrier(matrix_representation)(op, space, _canonicalize_repr(repr); projection, chunking, kwargs...)
     format = _matrix_format(repr)
+    # A lazy operator applies to sparse vectors on any space, except for the identity, which is `I(dim)`
+    format isa LazyRepr && !trivial_operator(op) || _check_matrix_size(space)
     if trivial_operator(op)
         return _convert_repr_eltype(get_trivial_op_coeff(op) * I(dim(space)), repr)
     end
@@ -746,6 +757,8 @@ function matrix_representation(op, ax::Axes, repr=EagerSparseRepr(); projection=
     repr = _matrix_format(repr)
     repr isa Union{EagerSparseRepr,EagerDenseRepr} && chunking isa NoChunking || throw(ArgumentError("Lazy and chunked representations with `Axes(Hout, Hin)` need `Hout == Hin`."))
     _check_operator(op, ax)
+    _check_matrix_size(Hin)
+    _check_matrix_size(Hout)
     if trivial_operator(op)
         coeff = get_trivial_op_coeff(op)
         return _accumulated_matrix(_repr_eltype(typeof(coeff), repr), (), coeff, ax, repr; projection)
@@ -753,6 +766,7 @@ function matrix_representation(op, ax::Axes, repr=EagerSparseRepr(); projection=
     repr, kwargs = _with_amplitude_eltype(repr, op, Hin, kwargs)
     return _with_format_eltype(_matrix_representation(_at_format_precision(op, repr), _checked_group_ids(op, Hin), ax, repr, chunking; projection, kwargs...), repr)
 end
+_check_matrix_size(space) = dim(space) isa Int || throw(ArgumentError("A space with $(dim(space)) states has no stored matrix representation; constrain it first."))
 # A space whose basis states are not product states, such as a `SymmetricSector`, can throw for operators it cannot
 # represent with `_check_operator` and give the amplitudes of its basis vectors with `_amplitude_eltype`, which is
 # given the float precision of the operator and promoted with its element type. `_symmetrize` adjusts the assembled matrix.
@@ -803,7 +817,7 @@ function fragment(op, H::AbstractHilbertSpace, seeds; projection = false, depth 
         end
         frontier = (n + 1):length(states)
     end
-    return constrain_space(H, states[sortperm([order_key(s, H) for s in states])])
+    return constrain_space(H, states[sortperm([state_key(s, H) for s in states])])
 end
 
 """
@@ -855,11 +869,11 @@ end
 
 # Distinct states outside `H` can have equal keys, so duplicates of them need not be adjacent
 function _sum_duplicates!(elements, H)
-    sort!(elements; by = p -> order_key(first(p), H))
+    sort!(elements; by = p -> state_key(first(p), H))
     n = 0
     for (s, a) in elements
         j = n
-        while j > 0 && first(elements[j]) != s && order_key(first(elements[j]), H) == order_key(s, H)
+        while j > 0 && first(elements[j]) != s && state_key(first(elements[j]), H) == state_key(s, H)
             j -= 1
         end
         if j > 0 && first(elements[j]) == s

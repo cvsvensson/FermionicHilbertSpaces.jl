@@ -51,7 +51,7 @@ Uses backtracking with pruning via `valid_branch`.
 function generate_states(spaces, constraint, full_space::AbstractHilbertSpace{B}; partial_processor = nothing) where {B}
     strides = code_strides(full_space, spaces)
     if !isnothing(strides)
-        codes = Int[]
+        codes = eltype(strides)[]
         generate!((_, code) -> push!(codes, code), spaces, constraint, partial_processor, strides)
         return ProductCodes(full_space, codes)
     end
@@ -67,10 +67,9 @@ end
 # The stride of each of `spaces` in the codes of `full_space` (see `ProductCodes`), if each is a group of it.
 code_strides(full_space, spaces) = nothing
 function code_strides(full_space::ProductSpace, spaces)
-    _has_codes(full_space) || return nothing
     ns = map(space -> findfirst(==(space), groups(full_space)), spaces)
     any(isnothing, ns) && return nothing
-    return [_stride(groups(full_space), n) for n in ns]
+    return [_code_stride(full_space.radices, n) for n in ns]
 end
 default_process_result(state, spaces) = copy(state)
 function generate_states(spaces, constraint, ::Type{B} = Any; partial_processor = nothing, process_result = default_process_result, valid_final_state = state -> true) where {B}
@@ -83,7 +82,7 @@ end
 # `i` of its substates in their spaces.
 function generate!(emit, spaces, constraint, partial_processor, strides)
     partial = Vector{Union{statetype.(spaces)...}}(undef, length(spaces))
-    backtrack!(emit, partial, spaces, 1, branch_constraint(constraint, spaces), partial_processor, strides, 0)
+    backtrack!(emit, partial, spaces, 1, branch_constraint(constraint, spaces), partial_processor, strides, zero(eltype(strides)))
     return nothing
 end
 

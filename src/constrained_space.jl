@@ -13,12 +13,16 @@ end
 ConstrainedSpace(space::H, states::S, index) where {H, S} = ConstrainedSpace{eltype(_decoded(space, states)), H, S, typeof(index)}(space, states, index)
 ConstrainedSpace(::AbstractSubspace, states, index) = throw(nested_subspace_error())
 
+# States of another kind than those of the parent, which a constrained group can hold, are stored as they are.
 _encoded(parent, states) = states
 function _encoded(parent::ProductSpace, states)
     states isa ProductCodes && states.parent == parent && return states.codes
-    (!_has_codes(parent) || !all(s -> s isa statetype(parent), states)) && return states
-    codes = Int[state_index(s, parent) - 1 for s in states]
-    return any(<(0), codes) ? states : codes
+    B = statetype(parent)
+    all(s -> s isa B || same_state_kind(s, B), states) || return states
+    codes = eltype(parent.radices)[state_key(s, parent) for s in states]
+    i = findfirst(iszero, codes)
+    isnothing(i) || throw(ArgumentError("The state `$(states[i])` is not a basis state of the space."))
+    return codes .-= true
 end
 _decoded(parent, states) = states
 _decoded(parent::_ProductSpace, codes::AbstractVector{<:Integer}) = ProductCodes(parent, codes)
@@ -162,29 +166,28 @@ const INDEX_TABLE_MAX_LENGTH = 2^28
     root_keyed_index(space, states)
 
 A `RootKeyedIndex` of the positions of `states`, or `nothing` when `space` has no arithmetic
-`state_index` with `Int` values. Throws an `ArgumentError` if a state appears more than once.
+`state_key` or a state is not in `space`. Throws an `ArgumentError` if a state appears more than once.
 """
 function root_keyed_index(space, states)
     has_arithmetic_state_index(space) || return nothing
     B = statetype(space)
     (eltype(states) == B || all(state -> same_state_kind(state, B), states)) || return nothing
-    d = dim(space)
-    # Wide integer keys measured slower than keying by state.
-    d isa Int || return nothing
-    use_table = d <= min(INDEX_TABLE_RATIO * length(states), INDEX_TABLE_MAX_LENGTH)
-    table, dict = zeros(Int32, use_table ? d : 0), Dict{Int, Int}()
-    positions = use_table ? table : sizehint!(dict, length(states))
-    return isnothing(fill_positions!(positions, space, states)) ? nothing : RootKeyedIndex(table, dict)
+    ks = _parent_keys(states, space)
+    minkey, maxkey = isempty(states) ? (1, 0) : extrema(ks)
+    iszero(minkey) && return nothing
+    use_table = maxkey <= min(INDEX_TABLE_RATIO * length(states), INDEX_TABLE_MAX_LENGTH)
+    table, dict = zeros(Int32, use_table ? Int(maxkey) : 0), Dict{typeof(maxkey), Int}()
+    fill_positions!(use_table ? table : sizehint!(dict, length(states)), ks, states)
+    return RootKeyedIndex(table, dict)
 end
-function fill_positions!(positions, space, states)
-    for (i, k) in enumerate(_parent_keys(states, space))
-        iszero(k) && return nothing
+function fill_positions!(positions, keys, states)
+    for (i, k) in enumerate(keys)
         iszero(get(positions, k, 0)) || throw(_duplicate_state_error(states[i]))
         positions[k] = i
     end
     return positions
 end
-_parent_keys(states, space) = Iterators.map(state -> state_index(state, space), states)
+_parent_keys(states, space) = Iterators.map(state -> state_key(state, space), states)
 _parent_keys(states::ProductCodes, space) = Iterators.map(code -> code + 1, states.codes)
 # The position of each of `states`, which must appear once each.
 function position_dict(states)
@@ -198,7 +201,7 @@ _duplicate_state_error(state) = ArgumentError("The state `$state` appears more t
 """
     RootKeyedIndex(table, dict)
 
-A subspace index keyed by the parent's integer `state_index` `k`: the position of a state is `table[k]` when `table`
+A subspace index keyed by the parent's `state_key` `k`: the position of a state is `table[k]` when `table`
 is not empty and `dict[k]` otherwise, and `0` for a state of the parent outside the subspace.
 """
 # One type for both storages, so that small and large sectors of a space share their compiled code.
@@ -206,8 +209,8 @@ struct RootKeyedIndex{V, D}
     table::V
     dict::D
 end
-state_position(index::RootKeyedIndex, state, parent) = _key_position(index, state_index(state, parent))
-# The position of the state with the parent `state_index` `k`
+state_position(index::RootKeyedIndex, state, parent) = _key_position(index, state_key(state, parent))
+# The position of the state with the parent `state_key` `k`
 _key_position(index::RootKeyedIndex, k) = checkbounds(Bool, index.table, k) ? Int(index.table[k]) : _dict_position(index.dict, k)
 # Out of line: an inlined `Dict` lookup made the table lookups slower.
 @noinline _dict_position(dict, k) = get(dict, k, 0)
