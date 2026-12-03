@@ -49,10 +49,10 @@ Uses backtracking with pruning via `valid_branch`.
 `process_result(full_state, spaces)` can transform each completed state before storing it.
 """
 function generate_states(spaces, constraint, full_space::AbstractHilbertSpace{B}; partial_processor = nothing) where {B}
-    strides = code_strides(full_space, spaces)
-    if !isnothing(strides)
-        codes = eltype(strides)[]
-        generate!((_, code) -> push!(codes, code), spaces, constraint, partial_processor, strides)
+    offsets = code_offsets(full_space, spaces)
+    if !isnothing(offsets)
+        codes = eltype(full_space.radices)[]
+        generate!((_, code) -> push!(codes, code), spaces, constraint, partial_processor, offsets)
         return ProductCodes(full_space, codes)
     end
     mapper = state_mapper(full_space, spaces)
@@ -64,29 +64,47 @@ function generate_states(spaces, constraint, full_space::AbstractHilbertSpace{B}
     end
     return generate_states(spaces, constraint, B; process_result, valid_final_state, partial_processor)
 end
-# The stride of each of `spaces` in the codes of `full_space` (see `ProductCodes`), if each is a group of it.
-code_strides(full_space, spaces) = nothing
-function code_strides(full_space::ProductSpace, spaces)
-    ns = map(space -> findfirst(==(space), groups(full_space)), spaces)
-    any(isnothing, ns) && return nothing
-    return [_code_stride(full_space.radices, n) for n in ns]
+# For each of `spaces`, the contribution of each of its states to the codes of `full_space` (see `ProductCodes`), if each
+# space covers consecutive groups of `full_space` and has codes in their radices.
+code_offsets(full_space, spaces) = nothing
+function code_offsets(full_space::ProductSpace, spaces)
+    offsets = map(space -> _code_offsets(full_space, space), spaces)
+    return any(isnothing, offsets) ? nothing : Vector{eltype(full_space.radices)}[offsets...]
+end
+function _code_offsets(full_space, space)
+    gs = groups(space)
+    p = findfirst(==(first(gs)), full_space.factors)
+    range = something(p, 0):(something(p, 0) + length(gs) - 1)
+    !isnothing(p) && last(range) <= length(full_space.factors) && all(map(==, gs, full_space.factors[range])) || return nothing
+    codes = _group_codes(space, full_space.radices[range])
+    return isnothing(codes) ? nothing : collect(codes .* _code_stride(full_space.radices, p))
+end
+# The codes of the states of `space` in the mixed radix `radices` of its groups, or `nothing` if it has no such codes.
+# The code of a state of a single group is its digit.
+function _group_codes(space, radices)
+    T = eltype(radices)
+    coords = code_coordinates(space)
+    !isnothing(coords) && coords.radices == radices && return T.(coords.codes)
+    length(radices) == 1 || return nothing
+    group = only(groups(space))
+    return space == group ? (zero(T):(T(dim(group)) - one(T))) : T[state_index(s, group) - 1 for s in basisstates(space)]
 end
 default_process_result(state, spaces) = copy(state)
 function generate_states(spaces, constraint, ::Type{B} = Any; partial_processor = nothing, process_result = default_process_result, valid_final_state = state -> true) where {B}
     results = B[]
     emit = (partial, _) -> (state = process_result(partial, spaces); valid_final_state(state) && push!(results, state))
-    generate!(emit, spaces, constraint, partial_processor, zeros(Int, length(spaces)))
+    generate!(emit, spaces, constraint, partial_processor, [zeros(Int, length(basisstates(space))) for space in spaces])
     return results
 end
-# Calls `emit(partial, code)` for each accepted state, where `code` sums `(i - 1) * strides[depth]` over the positions
-# `i` of its substates in their spaces.
-function generate!(emit, spaces, constraint, partial_processor, strides)
+# Calls `emit(partial, code)` for each accepted state, where `code` sums `offsets[depth][i]` over the positions `i` of its
+# substates in their spaces.
+function generate!(emit, spaces, constraint, partial_processor, offsets)
     partial = Vector{Union{statetype.(spaces)...}}(undef, length(spaces))
-    backtrack!(emit, partial, spaces, 1, branch_constraint(constraint, spaces), partial_processor, strides, zero(eltype(strides)))
+    backtrack!(emit, partial, spaces, 1, branch_constraint(constraint, spaces), partial_processor, offsets, zero(eltype(first(offsets))))
     return nothing
 end
 
-function backtrack!(emit, partial, spaces, depth, constraint, partial_processor, strides, code)
+function backtrack!(emit, partial, spaces, depth, constraint, partial_processor, offsets, code)
     if depth > length(spaces)
         emit(partial, code)
         return
@@ -95,7 +113,7 @@ function backtrack!(emit, partial, spaces, depth, constraint, partial_processor,
         partial[depth] = state
         if valid_branch(constraint, partial, depth, spaces)
             process_partial(partial_processor, partial, depth, spaces)
-            backtrack!(emit, partial, spaces, depth + 1, constraint, partial_processor, strides, code + (i - 1) * strides[depth])
+            backtrack!(emit, partial, spaces, depth + 1, constraint, partial_processor, offsets, code + offsets[depth][i])
         end
     end
 end

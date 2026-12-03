@@ -707,6 +707,8 @@ function _find_subregion_states(H, mapper)
 end
 
 function _find_combined_states(space, spaces, mapper=state_mapper(space, spaces))
+    offsets = code_offsets(space, spaces)
+    isnothing(offsets) || return ProductCodes(space, vec(map(sum, Iterators.product(offsets...))))
     sub_state_iter = Iterators.product(map(basisstates, spaces)...)
     combine = Base.Fix2(combine_states, mapper)
     # The atoms of `spaces` partition those of `space`, so a mapper that combines each tuple of substates into one state
