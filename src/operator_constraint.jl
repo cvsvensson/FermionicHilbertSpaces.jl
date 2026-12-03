@@ -95,11 +95,15 @@ struct OperatorConstraint{O, U, H, D, A} <: AbstractConstraint
     terms::D
     allowed::A
 end
+# Keeps only the spaces that the operator acts on, as a tuple, so that its value is found without allocating.
 function with_spaces(c::OperatorConstraint, spaces)
-    units = collect(spaces)
-    terms = diagonal_terms(c.op, units)
+    terms = diagonal_terms(c.op, collect(spaces))
     rule, allowed = _resolve_on_values(c, _value_range(terms))
-    return OperatorConstraint(c.op, rule, units, terms, allowed)
+    used = sort!(unique!(reduce(vcat, terms.units; init = Int[])))
+    isempty(used) && push!(used, 1) # a constant is still evaluated on a split of the state
+    units = [map(u -> searchsortedfirst(used, u), us) for us in terms.units]
+    terms = DiagonalTerms(terms.constant, units, terms.strides, terms.tables)
+    return OperatorConstraint(c.op, rule, Tuple(collect(spaces)[used]), terms, allowed)
 end
 supply_missing_constraint_info(c::OperatorConstraint, space, spaces) = ismissing(c.spaces) ? with_spaces(c, spaces) : c
 # The terms index the states of each space by position, which tagging and transposing keep.
@@ -286,7 +290,7 @@ end
 # Prunes on the integer `(value - first(r)) / step(r)`, since rational arithmetic is much slower. The allowed values
 # off the lattice `r` are dropped, as no state has them.
 function _sum_terms(c::OperatorConstraint, allspaces)
-    units = _subspace_positions(c.spaces, allspaces)
+    units = collect(_subspace_positions(c.spaces, allspaces))
     r = _value_range(c.terms)
     tables = Vector{Int}[Int[(v - minimum(t)) // step(r) for v in t] for t in c.terms.tables]
     allowed = Int[searchsortedfirst(r, a) - 1 for a in c.allowed if a in r]
