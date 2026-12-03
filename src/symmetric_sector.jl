@@ -165,11 +165,14 @@ struct SymmetricSector{B, P, T, M <: SparseMatrixCSC{T}} <: AbstractHilbertSpace
     symmetry::SymmetryConstraint
     # `amplitudes[c, t]` is the amplitude of parent basis state `t` in basis vector `c`, with one entry per column.
     amplitudes::M
-    reps::Vector{B}
+    # the parent positions of the representatives
+    reps::Vector{Int}
     norms::Vector{Float64}
     order::Int
     transposed::Bool
 end
+SymmetricSector(parent::P, symmetry, amplitudes::M, reps, norms, order, transposed) where {P, M} =
+    SymmetricSector{statetype(parent), P, eltype(M), M}(parent, symmetry, amplitudes, reps, norms, order, transposed)
 
 function constrain_space(space::AbstractHilbertSpace, c::SymmetryConstraint)
     atoms = collect(atomic_factors(space))
@@ -186,7 +189,7 @@ function constrain_space(space::AbstractHilbertSpace, c::SymmetryConstraint)
     # with the weights `conj(λ)` keeps the states with `U' * ψ == λ * ψ`, which is `ψ(g(s)) == λ * ψ(s)`.
     Q = _orbit_block_basis(space, atoms, perms, T.(conj.(λs)), _QR(), T; check = false)
     firsts = [first(nzrange(Q, n)) for n in axes(Q, 2)]
-    reps = [basisstate(rowvals(Q)[p], space) for p in firsts]
+    reps = [rowvals(Q)[p] for p in firsts]
     norms = [real(nonzeros(Q)[p]) for p in firsts]
     H = SymmetricSector(space, c, sparse(transpose(Q)), reps, norms, length(elements), false)
     space isa SectorHilbertSpace || return H
@@ -197,12 +200,12 @@ function constrain_space(space::AbstractHilbertSpace, c::SymmetryConstraint)
         allequal(sector_of[rowvals(Q)[p]] for p in nzrange(Q, n)) ||
             throw(ArgumentError("The symmetry maps states between sectors of the space. Constrain to a sector it keeps first."))
     end
-    return sector_space(H, collect(basisstates(H)), s -> qns[sector_of[rowvals(Q)[firsts[s.index]]]], space.constraint)
+    return sector_space(H, collect(basisstates(H)), s -> qns[sector_of[H.reps[s.index]]], space.constraint)
 end
 
 Base.parent(H::SymmetricSector) = H.parent
 dim(H::SymmetricSector) = length(H.reps)
-basisstate(n::Integer, H::SymmetricSector) = OrbitRep(H.reps[n], Int(n))
+basisstate(n::Integer, H::SymmetricSector) = OrbitRep(basisstate(H.reps[n], H.parent), Int(n))
 basisstates(H::SymmetricSector) = BasisStates(H, Iterators.map(n -> basisstate(n, H), 1:dim(H)))
 _state_index(state::OrbitRep, ::SymmetricSector) = state.index
 _state_index(state, H::SymmetricSector) = _state_index(interpret_state(state, H), H)
@@ -224,11 +227,13 @@ TransposedSpace(H::SymmetricSector) = SymmetricSector(TransposedSpace(H.parent),
 
 # A symmetric sector, or a subspace of one, with the orbit indices of its basis states
 const _OrbitSpace = Union{SymmetricSector, AbstractSubspace{<:OrbitRep, <:SymmetricSector}}
+_sector(H::SymmetricSector) = H
+_sector(H::AbstractSubspace{<:OrbitRep, <:SymmetricSector}) = parent(H)
 _orbits(H::SymmetricSector) = (H, 1:dim(H))
 _orbits(H::AbstractSubspace{<:OrbitRep, <:SymmetricSector}) = (parent(H), [state.index for state in basisstates(H)])
 
 _amplitude_eltype(H::SymmetricSector) = eltype(H.amplitudes)
-_precomputation_before_operator_application(op, H::_OrbitSpace) = _precomputation_before_operator_application(op, parent(first(_orbits(H))))
+_precomputation_before_operator_application(op, H::_OrbitSpace) = _precomputation_before_operator_application(op, parent(_sector(H)))
 _check_operator(op, H::SymmetricSector) = _check_invariant(op, H)
 # The two elements ⟨c′|op|c⟩ and conj(⟨c|op|c′⟩) are computed from different representatives and round differently.
 _symmetrize(M::Union{Matrix{T}, SparseMatrixCSC{T}}, op, ::_OrbitSpace) where {T <: Union{AbstractFloat, Complex{<:AbstractFloat}}} =
@@ -236,7 +241,7 @@ _symmetrize(M::Union{Matrix{T}, SparseMatrixCSC{T}}, op, ::_OrbitSpace) where {T
 # The output index of a basis state is its orbit in the input space, so both spaces must share the orbits.
 function _check_operator(op, ax::Axes{<:Tuple{_OrbitSpace, _OrbitSpace}})
     Hout, Hin = ax.spaces
-    first(_orbits(Hout)) == first(_orbits(Hin)) || throw(_axes_error())
+    _sector(Hout) == _sector(Hin) || throw(_axes_error())
     return _check_operator(op, Hin)
 end
 _check_operator(op, ::Axes{<:Tuple{_OrbitSpace, AbstractHilbertSpace}}) = throw(_axes_error())
@@ -251,11 +256,54 @@ function _apply_local_operators(op, state::OrbitRep, H::SymmetricSector, precomp
     iszero(amp) && return state, zero(T)
     t = state_index(newstate, H.parent)
     iszero(t) && return OrbitRep(newstate, 0), T(amp) # outside the parent, which `projection` decides on
+    c, a = _orbit_entry(H, t, state.index, amp)
+    return iszero(c) ? (state, a) : (basisstate(c, H), a)
+end
+# An output outside the parent is decided on the parent, where on a transposed parent it is not a matrix element.
+_skip_outside(outind, projection, newstate::OrbitRep, state::OrbitRep, H::_OrbitSpace) = iszero(newstate.index) ?
+    _skip_outside(outind, projection, newstate.state, state.state, parent(_sector(H))) : _skip_outside(outind, projection)
+# The orbit `c` of the parent basis state `t` and the amplitude `amp * ⟨c|t⟩ / ⟨n|r⟩` for the representative `r` of
+# orbit `n`, with `c == 0` and a zero amplitude for an orbit that has no state in this sector.
+function _orbit_entry(H::SymmetricSector, t, n, amp)
+    T = promote_type(typeof(amp), eltype(H.amplitudes))
     p = SparseArrays.getcolptr(H.amplitudes)[t]
-    # an orbit that has no state in this sector
-    p == SparseArrays.getcolptr(H.amplitudes)[t + 1] && return state, zero(T)
+    p == SparseArrays.getcolptr(H.amplitudes)[t + 1] && return 0, zero(T)
     c, q = rowvals(H.amplitudes)[p], nonzeros(H.amplitudes)[p]
-    return OrbitRep(H.reps[c], c), T(amp * _amplitude_ratio(H.transposed ? q : conj(q), H.norms[state.index], H.order, _precision(typeof(amp))))
+    return c, T(amp * _amplitude_ratio(H.transposed ? q : conj(q), H.norms[n], H.order, _precision(typeof(amp))))
+end
+# On a parent with codes, terms are `KronTerm`s applied to the codes of the representatives.
+code_coordinates(H::_OrbitSpace) = _representative_codes(_orbits(H)...)
+function _representative_codes(Hk, orbits)
+    coords = code_coordinates(Hk.parent)
+    isnothing(coords) && return nothing
+    return CodeCoordinates(coords.codes[Hk.reps[orbits]], coords.index, coords.radices)
+end
+# The orbit of each column of `Hin` and the column in `Hout` of each orbit, `0` for an orbit outside `Hout`
+precomputation_before_operator_application(term::KronTerm, H::_OrbitSpace) = precomputation_before_operator_application(term, Axes(H, H))
+function precomputation_before_operator_application(::KronTerm, ax::Axes{<:Tuple{_OrbitSpace, _OrbitSpace}})
+    Hk, orbits = _orbits(_input_space(ax))
+    columns = zeros(Int, dim(Hk))
+    out = last(_orbits(_output_space(ax)))
+    columns[out] = eachindex(out)
+    return _representative_codes(Hk, orbits), orbits, columns
+end
+chunked_operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, H::_OrbitSpace, precomp::Tuple, args...; kwargs...) =
+    chunked_operator_indices_and_amplitudes_generic!(accumulator, term, Axes(H, H), precomp, args...; kwargs...)
+function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, ax::Axes{<:Tuple{_OrbitSpace, _OrbitSpace}}, (coords, orbits, columns)::Tuple, input_inds, col_offset; projection = false, _...)
+    Hk = _sector(_input_space(ax))
+    column = @inline function (acc, j, col_code, cols)
+        emit = @inline function (code, amp)
+            t = _position(coords, code)
+            iszero(t) && return projection || _skip_outside(t, projection, _code_state(code, Hk.parent), _code_state(col_code, Hk.parent), Hk.parent)
+            c, a = _orbit_entry(Hk, t, orbits[j], amp)
+            iszero(c) && return
+            out = columns[c]
+            return _skip_outside(out, projection) || push_inds_amps!(acc, out, j - col_offset, a)
+        end
+        _push_kron_entries!(emit, term.factors, cols, col_code, true)
+        return acc
+    end
+    return _foldl_columns(column, accumulator, coords, term.factors, input_inds)
 end
 # `q / norm` is a root of unity of order dividing `2n`, for a group of order `n`, times the square root of a ratio of
 # orbit sizes, so it is recomputed exactly in a precision `P` wider than that of `q`.
@@ -382,7 +430,10 @@ _check_projection(Hfrom::AbstractHilbertSpace, ::_OrbitSpace) = Hfrom isa _Orbit
     @test transpose(representation(heisenberg, H0, :lazy)) * w ≈ transpose(representation(heisenberg, H0, Matrix)) * w
 
     Q(m) = symmetric_sector(sector(m, space), factors(space), (perms, [cispi(-2k * s / N) for s in 0:(N - 1)]))
-    @test representation(Splus, Axes(sector(1, Hk), H0)) ≈ Q(1)' * representation(Splus, Axes(sector(1, space), sector(0, space))) * Q(0)
+    A = Q(1)' * representation(Splus, Axes(sector(1, space), sector(0, space))) * Q(0)
+    LA, u1 = representation(Splus, Axes(sector(1, Hk), H0), :lazy), randn(ComplexF64, size(A, 1))
+    @test representation(Splus, Axes(sector(1, Hk), H0)) ≈ A
+    @test LA * v ≈ A * v && transpose(LA) * u1 ≈ transpose(A) * u1
 
     # ψ(T(s)) == λ ψ(s): a single excitation has amplitude cispi(2k j / N) on site j
     magnon = embed([1], sector(N // 2 - 1, Hk) => space)
@@ -394,7 +445,12 @@ _check_projection(Hfrom::AbstractHilbertSpace, ::_OrbitSpace) = Hfrom isa _Orbit
     λ, U = cispi(big(4) / N), representation(Relabel(T), parent(Hb), Matrix)
     e(r) = Int.(1:dim(parent(Hb)) .== state_index(r.state, parent(Hb)))
     Qb = reduce(hcat, [normalize(sum(λ^j * U^j * e(r) for j in 0:(N - 1))) for r in basisstates(Hb)])
-    @test norm(representation(ham, Hb, Matrix{Complex{BigFloat}}) - Qb' * representation(ham, parent(Hb), Matrix{BigFloat}) * Qb) < 1.0e-60
+    Mb = Qb' * representation(ham, parent(Hb), Matrix{BigFloat}) * Qb
+    @test norm(representation(ham, Hb, Matrix{Complex{BigFloat}}) - Mb) < 1.0e-60
+    Lb, u = representation(ham, Hb, :lazy), randn(ComplexF64, dim(Hb))
+    @test Lb * u ≈ Mb * u && transpose(Lb) * u ≈ transpose(Mb) * u
+    @test_throws ArgumentError representation(Splus, Hb)
+    @test iszero(representation(Splus, Hb; projection = true))
 
     @test change_basis(embed(v, H0 => space), space => H0; projection = true) ≈ v
     @test_throws ArgumentError change_basis(embed(v, H0 => space), space => H0)
@@ -426,7 +482,7 @@ end
 
 @testitem "Symmetric sectors of a Hubbard ring" begin
     using LinearAlgebra
-    using FermionicHilbertSpaces: Relabel
+    using FermionicHilbertSpaces: Relabel, TransposedSpace
     N = 4
     T((i, σ)) = (mod1(i + 1, N), σ)
     flip((i, σ)) = (i, σ == :↑ ? :↓ : :↑)
@@ -447,6 +503,9 @@ end
     Hn = hilbert_space(f, labels, NumberConservation(3))
     Ek(cs...) = eigvals(Hermitian(representation(ham, constrain_space(Hn, (Relabel(T) => 1, cs...)), Matrix)))
     @test sort([Ek(Relabel(flip) => 1); Ek(Relabel(flip) => -1)]) ≈ Ek()
+    # On a transposed space, an output outside the parent is not a matrix element
+    pair = sum(f[i, :↑]' * f[i, :↓]' for i in 1:N)
+    @test iszero(representation(pair, TransposedSpace(constrain_space(Hn, Relabel(T) => 1))))
     @test_throws ArgumentError constrain_space(H, Relabel(flip) => 1)
 
     # ψ(T(s)) == λ ψ(s) for three fermions, where moving the modes of `s` gives `T(s)` with its sign
