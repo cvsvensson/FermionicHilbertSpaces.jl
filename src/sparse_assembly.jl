@@ -10,7 +10,15 @@ end
 # `m` with its element type narrowed to that of its stored entries when `eltype(m)` is abstract
 _narrowed(m) = isconcretetype(eltype(m)) ? m : SparseMatrixCSC(size(m)..., SparseArrays.getcolptr(m), rowvals(m), identity.(nonzeros(m)))
 
-_precomputed_terms(terms, space) = [(term, precomputation_before_operator_application(term, space)) for term in terms]
+function _precomputed_terms(terms, space)
+    kron = _kron_precomputation(terms, space)
+    return [(term, term isa KronTerm ? kron : precomputation_before_operator_application(term, space)) for term in terms]
+end
+# The precomputation of a `KronTerm` depends only on the space, so all `KronTerm`s of a sum share one.
+function _kron_precomputation(terms, space)
+    krons = Iterators.filter(term -> term isa KronTerm, terms)
+    return isempty(krons) ? nothing : precomputation_before_operator_application(first(krons), space)
+end
 
 # `len` entries from `done` units of work, extrapolated with a margin to `todo` more units
 _extrapolated_length(len, done, todo) = len + ceil(Int, len / done * todo * 3 / 2)
