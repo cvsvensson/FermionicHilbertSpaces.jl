@@ -40,7 +40,7 @@ Base.hash(s::ProductState, h::UInt) = hash(s.states, h)
 Base.isless(s1::ProductState, s2::ProductState) = s1.states < s2.states
 
 # ProductSpaces consists of a list of groups (stored as `factors`) and their atoms, in group-major order
-struct ProductSpace{B,C,A,T,R} <: AbstractProductHilbertSpace{B}
+struct ProductSpace{B, C, A, T, R} <: AbstractProductHilbertSpace{B}
     factors::C
     atoms::Vector{A}
     atom_index::Dict{Any,Int} # atomic_id => position in atoms. Only used for lookups, so not concretely typed
@@ -56,7 +56,7 @@ struct ProductSpace{B,C,A,T,R} <: AbstractProductHilbertSpace{B}
         T = mapreduce(internal_rep_type, promote_type, factors)
         fast_path = all(has_internal_rep(f, T) for f in factors) ? zero(T) : missing
         radices = _code_radices(tuplemap(dim, factors))
-        new{B,C,A,typeof(fast_path),typeof(radices)}(factors, atoms, atom_index, fast_path, radices)
+        return new{B, C, A, typeof(fast_path), typeof(radices)}(factors, atoms, atom_index, fast_path, radices)
     end
 end
 # The copy of a `ProductSpace` that GPU kernels use, without the atoms
