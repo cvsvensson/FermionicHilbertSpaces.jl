@@ -67,7 +67,7 @@ end
 # The stride of each of `spaces` in the codes of `full_space` (see `ProductCodes`), if each is a group of it.
 code_strides(full_space, spaces) = nothing
 function code_strides(full_space::ProductSpace, spaces)
-    _has_codes(full_space) || return nothing
+    _exact_codes(full_space) || return nothing
     ns = map(space -> findfirst(==(space), groups(full_space)), spaces)
     any(isnothing, ns) && return nothing
     return [_stride(groups(full_space), n) for n in ns]

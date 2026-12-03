@@ -12,7 +12,7 @@ using FermionicHilbertSpaces: AbstractHilbertSpace, AbstractSubspace, Axes, Cons
     DeviceProductSpace, FermionicSpace, NoScalarIndexingAlg, Op, ProductOperator, ProductSpace,
     RootKeyedIndex, _SpaceMapping,
     SpinSpace, TruncatedBosonicHilbertSpace, TupleConcretizer, __concretize,
-    chunked_operator_indices_and_amplitudes_generic!, dim, _encoded, mat_eltype, nbr_of_modes, precomputation_before_operator_application,
+    _exact_codes, chunked_operator_indices_and_amplitudes_generic!, dim, _encoded, mat_eltype, nbr_of_modes, precomputation_before_operator_application,
     state_index, subspace_index, subspace_states, tensor_product
 
 const GPUSparseMatrix = Union{AbstractGPUSparseMatrixCSC, AbstractGPUSparseMatrixCSR}
@@ -90,8 +90,9 @@ Adapt.adapt_structure(::DeviceAdaptor, H::TruncatedBosonicHilbertSpace) = Trunca
 Adapt.adapt_structure(::DeviceAdaptor, H::SpinSpace{T}) where {T} = SpinSpace{T, Nothing}(H.spin, nothing)
 function Adapt.adapt_structure(to::DeviceAdaptor, H::ProductSpace{B}) where {B}
     H.fast_path isa Int || throw(ArgumentError("Product spaces whose groups have no internal representation as `Int` are not supported on GPUs."))
+    _exact_codes(H) || throw(ArgumentError("Product spaces with more than `typemax(Int)` states are not supported on GPUs."))
     factors = adapt(to, H.factors)
-    return DeviceProductSpace{B, typeof(factors), typeof(H.lininds), typeof(H.cartinds)}(factors, H.lininds, H.cartinds)
+    return DeviceProductSpace{B, typeof(factors), typeof(H.radices)}(factors, H.radices)
 end
 # The states are stored as on the CPU, as codes for a product space.
 Adapt.adapt_structure(to::DeviceAdaptor, H::AbstractSubspace) =

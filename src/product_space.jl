@@ -1,25 +1,23 @@
 
 combine_into_group(::AbstractAtomicHilbertSpace, atoms) = only(atoms)
 combine_into_group(group_id, spaces) = length(spaces) == 1 ? only(spaces) : throw(ArgumentError("The group `$group_id` requires a single space, got $spaces."))
-# Base's `LinearIndices` is not inferred past 32 entries.
-function _linear_index(inds::NTuple{N, Int}, axes) where {N}
-    k, stride = 1, 1
+# The radices of the codes of a product of groups with dimensions `dims` (see `ProductCodes`): the dimensions, as `Int`s
+# when their product fits in an `Int`, and otherwise in the wider `code_type` of their number of bits.
+function _code_radices(dims)
+    prod(big, dims) <= typemax(Int) && return tuplemap(Int, dims)
+    T = code_type(sum(d -> Base.top_set_bit(d - 1), dims))
+    return tuplemap(T, dims)
+end
+# The mixed-radix number with `digits` in `radices`, the first digit varying fastest. Base's `LinearIndices` is not
+# inferred past 32 entries.
+function _encode(digits::NTuple{N, T}, radices::NTuple{N, T}) where {N, T}
+    code, stride = zero(T), one(T)
     for n in 1:N
-        k += (inds[n] - 1) * stride
-        stride *= length(axes[n])
+        code += digits[n] * stride
+        stride *= radices[n]
     end
-    return k
+    return code
 end
-# `_linear_index` and `CartesianIndices` do unchecked `Int` arithmetic, so the index arrays exist only
-# when the total dimension fits in an `Int`. The states of a larger product are only reachable by
-# value, e.g. in a constrained subspace.
-function _product_indices(dims)
-    prod(big, dims) <= typemax(Int) || return (nothing, nothing)
-    intdims = map(Int, dims)
-    return (LinearIndices(intdims), CartesianIndices(intdims))
-end
-_index_array(a) = a
-_index_array(::Nothing) = throw(ArgumentError("A product space with more than `typemax(Int)` states has no integer indices for its states."))
 
 """
     ProductState(states::Tuple)
@@ -41,13 +39,12 @@ Base.hash(s::ProductState, h::UInt) = hash(s.states, h)
 Base.isless(s1::ProductState, s2::ProductState) = s1.states < s2.states
 
 # ProductSpaces consists of a list of groups (stored as `factors`) and their atoms, in group-major order
-struct ProductSpace{B,C,A,T,LI,CI} <: AbstractProductHilbertSpace{B}
+struct ProductSpace{B,C,A,T,R} <: AbstractProductHilbertSpace{B}
     factors::C
     atoms::Vector{A}
     atom_index::Dict{Any,Int} # atomic_id => position in atoms. Only used for lookups, so not concretely typed
     fast_path::T
-    lininds::LI
-    cartinds::CI
+    radices::R # see `_code_radices`
     function ProductSpace(factors::C) where {C}
         length(factors) == 0 && throw(ArgumentError("A product space must have at least one factor."))
         atoms = collect(Iterators.flatten(map(atomic_factors, factors)))
@@ -57,17 +54,14 @@ struct ProductSpace{B,C,A,T,LI,CI} <: AbstractProductHilbertSpace{B}
         length(atom_index) == length(atoms) || throw(ArgumentError("The atoms of a product space must be distinct, got duplicates in $(map(atomic_id, atoms))."))
         T = mapreduce(internal_rep_type, promote_type, factors)
         fast_path = all(has_internal_rep(f, T) for f in factors) ? zero(T) : missing
-        lininds, cartinds = _product_indices(map(dim, factors))
-        LI = typeof(lininds)
-        CI = typeof(cartinds)
-        new{B,C,A,typeof(fast_path),LI,CI}(factors, atoms, atom_index, fast_path, lininds, cartinds)
+        radices = _code_radices(tuplemap(dim, factors))
+        new{B,C,A,typeof(fast_path),typeof(radices)}(factors, atoms, atom_index, fast_path, radices)
     end
 end
 # The copy of a `ProductSpace` that GPU kernels use, without the atoms
-struct DeviceProductSpace{B, C, LI, CI} <: AbstractHilbertSpace{B}
+struct DeviceProductSpace{B, C, R} <: AbstractHilbertSpace{B}
     factors::C
-    lininds::LI
-    cartinds::CI
+    radices::R
 end
 const _ProductSpace{B} = Union{ProductSpace{B}, DeviceProductSpace{B}}
 fast_path(space::ProductSpace) = space.fast_path
@@ -79,20 +73,25 @@ atomic_factors(H::ProductSpace) = H.atoms
 nbr_of_atoms(H::ProductSpace) = length(H.atoms)
 factors(H::ProductSpace) = H.factors
 groups(H::_ProductSpace) = H.factors
-dim(H::ProductSpace) = mapfoldl(dim, Base.Checked.checked_mul, groups(H); init = 1)
+dim(H::_ProductSpace) = tuplefoldl(*, one(eltype(H.radices)), _group_dims(H))
 atom_position(x, H::ProductSpace) = get(H.atom_index, atomic_id(x), 0)
 
-# Iterates `cartinds` rather than `Iterators.product`, whose iteration allocates per state from 12 factors on
-basisstates(H::ProductSpace) = BasisStates(H, Iterators.map(I -> ProductState(tuplemap(basisstate, Tuple(I), H.factors)), _index_array(H.cartinds)))
+# Whether the codes of `H` are `state_index - 1`. Device copies have exact codes, and their groups have no `dim`.
+_exact_codes(H::_ProductSpace) = eltype(H.radices) === Int
+_group_dims(H::_ProductSpace) = _exact_codes(H) ? H.radices : tuplemap(g -> eltype(H.radices)(dim(g)), H.factors)
+
+basisstates(H::ProductSpace) = _exact_codes(H) ? BasisStates(H, ProductCodes(H, 0:(dim(H) - 1))) : BasisStates(H, Iterators.map(n -> basisstate(n, H), one(dim(H)):dim(H)))
 Base.@propagate_inbounds function basisstate(n::Integer, H::_ProductSpace)
-    @boundscheck checkbounds(Base.OneTo(tuplefoldl(*, 1, _group_dims(H))), n)
-    return _product_basisstate(n - 1, H)
+    dims = _group_dims(H)
+    @boundscheck 1 <= n <= tuplefoldl(*, one(eltype(dims)), dims) || throw(BoundsError(H, n))
+    return _decode(eltype(dims)(n - 1), dims, H)
 end
-# The dimensions of the groups, read from `cartinds` since the groups of a device copy have no `dim`.
-# `size(cartinds)` is not inferred past 32 factors.
-_group_dims(H::_ProductSpace) = tuplemap(length, _index_array(H.cartinds).indices)
 # The state with the code `code` (see `ProductCodes`)
-_product_basisstate(code, H::_ProductSpace) = ProductState(tuplemap((d, f) -> basisstate(d + 1, f), _code_digits(code, _group_dims(H)), H.factors))
+_product_basisstate(code, H::_ProductSpace) = _decode(code, H.radices, H)
+_decode(code, radices, H) = ProductState(tuplemap((d, f) -> basisstate(_digit_index(d, f), f), _code_digits(code, radices), H.factors))
+# A group's index of the digit `d`, in the index type of the group, since a wide digit is not a valid index of most groups
+_digit_index(d::Int, f) = d + 1
+_digit_index(d, f) = oftype(dim(f), d) + one(dim(f))
 # The digits of `code` in the mixed radix `dims`, unrolled for any number of factors.
 @generated function _code_digits(code, dims::Tuple)
     n = fieldcount(dims)
@@ -110,8 +109,8 @@ end
 end
 # The states of the product space `parent` with the codes `codes`, decoded on access. The code of a state is the sum of
 # digit × stride over the groups, where the digit is `state_index - 1` of the group's state and the stride is the product
-# of the dimensions of the groups before it, so the first group varies fastest. A position is the 1-based index of a
-# state in a space or subspace.
+# of the radices `parent.radices` of the groups before it, so the first group varies fastest. A position is the 1-based
+# index of a state in a space or subspace.
 struct ProductCodes{B, P, V} <: AbstractVector{B}
     parent::P
     codes::V
@@ -125,19 +124,17 @@ Base.getindex(states::ProductCodes, inds::AbstractVector{<:Integer}) = ProductCo
 Base.filter(f, states::ProductCodes) = ProductCodes(states.parent, filter(code -> f(_product_basisstate(code, states.parent)), states.codes))
 function _state_index(state::ProductState, H::_ProductSpace)
     inds = _factor_indices(state, H)
+    dims = _group_dims(H)
+    T = eltype(dims)
     # `all` on a tuple of one type keeps the tuple in memory, which on a GPU is slow local memory
-    mapreduce(>(0), &, inds) || return 0
-    return _linear_index(inds, _index_array(H.lininds).indices)
+    mapreduce(>(0), &, inds) || return zero(T)
+    return _encode(tuplemap(i -> T(i) - one(T), inds), dims) + one(T)
 end
 function _factor_indices(state::ProductState, H::_ProductSpace)
     length(state.states) == length(H.factors) || throw(MethodError(state_index, (state, H)))
     return tuplemap(_state_index, state.states, H.factors)
 end
-# The last factor varies slowest in the order of `H`
-order_key(state::ProductState, H::ProductSpace) = reverse(_factor_indices(state, H))
-has_arithmetic_state_index(H::ProductSpace) = all(has_arithmetic_state_index, H.factors) && _has_codes(H)
-# Whether the states have `Int` codes (see `ProductCodes`), which holds when `dim(H)` fits in an `Int`
-_has_codes(H::ProductSpace) = !isnothing(H.lininds)
+has_arithmetic_state_index(H::ProductSpace) = all(has_arithmetic_state_index, H.factors)
 
 particle_number(state::ProductState) = sum(particle_number, atomic_factors(state))
 
@@ -323,10 +320,10 @@ particle_number(state::ProductState) = sum(particle_number, atomic_factors(state
 
 end
 
-@testitem "dim of a ProductSpace throws on overflow" begin
+@testitem "dim of a ProductSpace beyond typemax(Int)" begin
     @spins S 1 // 2
     H = hilbert_space(S, 1:64)
-    @test_throws OverflowError dim(H)
+    @test dim(H) == UInt128(2)^64
     @test S[1][:x] * Ket(fill("↑", 64), H) == Ket(["↓"; fill("↑", 63)], H) / 2
 end
 
@@ -338,17 +335,17 @@ end
     N = 64
     spins = [hilbert_space(S[i]) for i in 1:N]
     P = tensor_product(spins)
-    @test_throws OverflowError dim(P)
-    @test_throws ArgumentError basisstate(1, P)
-    @test_throws ArgumentError state_index(ProductState(ntuple(_ -> SpinState(-1 // 2), N)), P)
+    for n in (dim(P), dim(P) ÷ 3)
+        @test state_index(basisstate(n, P), P) == n
+    end
+    @test_throws ArgumentError representation(S[1][:z], P)
     H = tensor_product(spins; constraint = AdditiveConstraint(1; spaces = spins, maps = fill(s -> Int(1 // 2 - s.m), N)))
     @test dim(H) == N
     @test all(state_index(basisstate(n, H), H) == n for n in 1:dim(H))
     @fermions f
     spaces = [[hilbert_space(f, [i]) for i in 1:100]; [hilbert_space(S[i]) for i in 1:100]]
     P = tensor_product(spaces)
-    @test_throws OverflowError dim(P)
-    @test_throws ArgumentError basisstate(1, P)
+    @test state_index(basisstate(dim(P) ÷ 5, P), P) == dim(P) ÷ 5
     excitations = AdditiveConstraint(1; spaces, maps = [fill(particle_number, 100); fill(s -> Int(1 // 2 - s.m), 100)])
     H = tensor_product(spaces; constraint = excitations)
     @test dim(H) == 200

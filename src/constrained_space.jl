@@ -16,7 +16,7 @@ ConstrainedSpace(::AbstractSubspace, states, index) = throw(nested_subspace_erro
 _encoded(parent, states) = states
 function _encoded(parent::ProductSpace, states)
     states isa ProductCodes && states.parent == parent && return states.codes
-    (!_has_codes(parent) || !all(s -> s isa statetype(parent), states)) && return states
+    (!_exact_codes(parent) || !all(s -> s isa statetype(parent), states)) && return states
     codes = Int[state_index(s, parent) - 1 for s in states]
     return any(<(0), codes) ? states : codes
 end
