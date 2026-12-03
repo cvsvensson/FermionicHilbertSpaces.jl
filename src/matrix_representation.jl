@@ -377,9 +377,10 @@ function _grouped_terms(op::NCAdd, bases, space, ::Type{T}; projection = false, 
     by_support = _sum_supports(filter(p -> all(tabulated, p.inds), terms), spaces, coords)
     # The factors of the KronTerms are sparse, so the local matrices are built sparse whatever the output format
     local_repr = EagerSparseRepr{T}()
-    sums = [_support_sum(ps, support, coords, spaces, local_repr; tree_split, projection, kwargs...) for (support, ps) in by_support if _summable(support, spaces, coords)]
+    sums = [(_support_sum(ps, support, spaces, local_repr; tree_split, projection, kwargs...), support) for (support, ps) in by_support if _summable(support, spaces, coords)]
+    sums = [KronTerm(((A, _layout(coords, spaces, support)),)) for (A, support) in _split_diagonals(sums, spaces, diagonal_dim)]
     rest = Any[p for (support, ps) in by_support if !_summable(support, spaces, coords) for p in ps]
-    return _split_diagonals([sums; _kron_terms(rest, coords, spaces, local_repr; projection, kwargs...); symbolic], diagonal_dim)
+    return [sums; _kron_terms(rest, coords, spaces, local_repr; projection, kwargs...); symbolic]
 end
 # The products `prodops` by the support of their sum: the groups from their first to their last group, or their own
 # groups when the matrix on that range has more than `MAX_SUM_DIM` columns. Products on fewer groups join the smallest
@@ -400,17 +401,17 @@ _support_dim(spaces, support) = prod(n -> big(dim(spaces[n])), support)
 # On full codes, `_kron_mul!` and the counting fold of `_foldl_columns` read the local state of each factor with a
 # stride, so a sum on groups that are not consecutive needs listed codes.
 _summable(support, spaces, coords) = _support_dim(spaces, support) <= MAX_SUM_DIM && (_contiguous(support) || !(coords isa FullCodes))
-# The sum of the products `prodops` on the sorted groups `support`, as a `KronTerm` with one factor
-function _support_sum(prodops, support, coords, spaces, repr; tree_split, kwargs...)
+# The sparse sum of the products `prodops` on the sorted groups `support`
+function _support_sum(prodops, support, spaces, repr; tree_split, kwargs...)
     A = _sum_matrices([_support_matrix(p, support, spaces, repr; kwargs...) for p in prodops], repr; tree_split)
-    return KronTerm(((convert(SparseMatrixCSC, A), _layout(coords, spaces, support)),))
+    return convert(SparseMatrixCSC, A)
 end
 _product_terms(op::NCAdd, bases, space, repr::Union{EagerDenseRepr, EagerSparseRepr}; kwargs...) =
     _grouped_terms(op, bases, space, _repr_eltype(Missing, repr); diagonal_dim = dim(_input_space(space)), kwargs...)
 _contiguous(support) = last(support) - first(support) + 1 == length(support)
 # Where a matrix on the sorted groups `support` finds its local state in a code. A stride needs consecutive groups with
 # exact codes, as it reads the radix from the size of the matrix.
-_layout(coords, spaces, support) = _exact_codes(coords) && _contiguous(support) ? _code_stride(coords.radices, first(support)) : code_layout(coords.radices, spaces, support)
+_layout(coords, spaces, support) = _exact_codes(coords) && _contiguous(support) ? _code_stride(coords.radices, first(support)) : code_layout(coords, spaces, support)
 # The matrix of `prodop` on the sorted groups `support`
 function _support_matrix(prodop, support, spaces, repr; kwargs...)
     matrices = map(support) do n
@@ -440,27 +441,26 @@ function _kron_term(prodops, coords, spaces, repr; kwargs...)
     T = mapreduce(eltype ∘ first, promote_type, factors)
     return KronTerm(map(((A, r),) -> (convert(SparseMatrixCSC{T, Int}, A), r), factors))
 end
-# `terms` with the diagonals of the terms with one factor added into diagonal terms on ranges of groups, since the
-# entries that several such terms share are mostly on the diagonal. A range grows while its dimension stays at most
-# `maxdim`, so neighbouring terms share one diagonal.
-function _split_diagonals(terms, maxdim)
-    sums = sort!([only(t.factors) for t in terms if _is_consecutive_sum(t)]; by = last)
-    isempty(sums) && return terms
-    T = mapreduce(eltype ∘ first, promote_type, sums)
-    diagonals = Tuple{Vector{T}, Int}[]
-    for (A, r) in sums
-        n = r * size(A, 1)
-        iszero(n) && continue
-        (isempty(diagonals) || n ÷ last(diagonals[end]) > maxdim) && push!(diagonals, (zeros(T, size(A, 1)), r))
-        d, s = diagonals[end]
-        if length(d) * s < n
-            d = repeat(d, n ÷ (length(d) * s))
-            diagonals[end] = (d, s)
+# The sums `(A, s)` on the sorted groups `s`, with the diagonals of the sums on consecutive groups added into diagonal
+# matrices on ranges of groups, since the entries that several sums share are mostly on the diagonal. A range grows
+# while its dimension stays at most `maxdim`, so neighbouring sums share one diagonal.
+function _split_diagonals(sums, spaces, maxdim)
+    ranged = sort!(filter(_contiguous ∘ last, sums); by = first ∘ last)
+    isempty(ranged) && return sums
+    T = mapreduce(eltype ∘ first, promote_type, ranged)
+    rangedim(r) = prod(n -> dim(spaces[n]), r; init = 1)
+    diagonals = Tuple{Vector{T}, UnitRange{Int}}[]
+    for (A, s) in ranged
+        iszero(size(A, 1)) && continue
+        (isempty(diagonals) || rangedim(first(last(diagonals[end])):last(s)) > maxdim) && push!(diagonals, (zeros(T, size(A, 1)), first(s):last(s)))
+        d, r = diagonals[end]
+        if last(r) < last(s)
+            d, r = repeat(d, rangedim((last(r) + 1):last(s))), first(r):last(s)
+            diagonals[end] = (d, r)
         end
-        reshape(d, r ÷ s, size(A, 1), :) .+= transpose(Vector(diag(A)))
+        reshape(d, rangedim(first(r):(first(s) - 1)), size(A, 1), :) .+= transpose(Vector(diag(A)))
     end
-    rest = filter(!_is_consecutive_sum, terms)
-    return [[KronTerm(((A - Diagonal(diag(A)), r),)) for (A, r) in sums]; [KronTerm(((sparse(Diagonal(d)), s),)) for (d, s) in diagonals]; rest]
+    return [[(A - Diagonal(diag(A)), s) for (A, s) in ranged]; [(sparse(Diagonal(d)), r) for (d, r) in diagonals]; filter(!_contiguous ∘ last, sums)]
 end
 # The term kron(…, A_2, I, A_1, I) of a sum, with identities on the groups that no factor acts on. Each pair `(A, r)` in
 # the tuple `factors` is a square matrix on one group or a range of groups, and the stride `r` of the first of them (the
@@ -468,7 +468,6 @@ end
 struct KronTerm{F <: Tuple}
     factors::F
 end
-_is_consecutive_sum(t) = t isa KronTerm{<:Tuple{Tuple{Any, Int}}}
 mat_eltype(term::KronTerm) = eltype(first(first(term.factors)))
 precomputation_before_operator_application(::KronTerm, space::AbstractHilbertSpace) = code_coordinates(space)
 function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, space::AbstractHilbertSpace, coords, input_inds, col_offset; projection = false, _...)
@@ -533,30 +532,42 @@ _code_shift(stride::Integer, row, c) = (row - 1 - c) * stride
 _code_shift(layout, row, c) = layout.offsets[row] - layout.offsets[c + 1]
 
 # Where a factor on the groups `support` of a product space finds its local state in a code: the local column is the
-# sum of the digits of the groups, `(code stride, code radix, local stride)` each, and `offsets[i]` is the code of local
-# state `i` with zero digits on the other groups. It lets a subspace sum the terms on groups that are not consecutive,
-# such as long-range couplings, and apply them in one pass instead of one per term.
+# sum of digits `(a, b, local stride)`, and `offsets[i]` is the code of local state `i` with zero digits on the other
+# groups. On exact codes a digit is a run of consecutive groups with `(code stride, radix)`. On padded codes it is the bit
+# field `(shift, mask)` of one group, as dividing a wide integer is slow. A layout lets a subspace sum the terms on groups
+# that are not consecutive, such as long-range couplings, and apply them in one pass instead of one per term.
 struct CodeLayout{T}
-    groups::Vector{Tuple{T, T, Int}}
+    digits::Vector{NTuple{3, Int}}
     offsets::Vector{T}
 end
-function code_layout(radices, spaces, support)
-    T = eltype(radices)
-    dims = [dim(spaces[n]) for n in support]
-    localstrides = cumprod([1; dims[1:(end - 1)]])
-    groups = [(_code_stride(radices, n), radices[n], l) for (n, l) in zip(support, localstrides)]
-    offsets = [sum(k -> T(rem(div(i, localstrides[k]), dims[k])) * groups[k][1], eachindex(groups); init = zero(T)) for i in 0:(prod(dims) - 1)]
-    return CodeLayout(groups, offsets)
+function code_layout(coords, spaces, support)
+    T = eltype(coords.radices)
+    runs = Tuple{T, Int, Int}[]
+    k, localstride = 1, 1
+    while k <= length(support)
+        m = k
+        while _exact_codes(coords) && m < length(support) && support[m + 1] == support[m] + 1
+            m += 1
+        end
+        radix = prod(n -> dim(spaces[n]), support[k]:support[m])
+        push!(runs, (_code_stride(coords.radices, support[k]), radix, localstride))
+        k, localstride = m + 1, localstride * radix
+    end
+    offsets = [sum(((s, d, l),) -> T(rem(div(i, l), d)) * s, runs) for i in 0:(localstride - 1)]
+    _exact_codes(coords) && return CodeLayout(runs, offsets)
+    return CodeLayout([(trailing_zeros(s), Int(coords.radices[n]) - 1, l) for ((s, _, l), n) in zip(runs, support)], offsets)
 end
 # The groups of a factor with a stride are consecutive, so its local column is one digit of radix `d`, their dimension.
 @inline _local_column(stride::Integer, d, code) = _split_digit(code, stride, d)
 @inline function _local_column(layout::CodeLayout, _, code)
     c = 0
-    for (s, d, l) in layout.groups
-        c += Int(_split_digit(code, s, d)) * l
+    for (a, b, l) in layout.digits
+        c += _layout_digit(code, a, b) * l
     end
     return c
 end
+_layout_digit(code::Int, stride, radix) = _split_digit(code, stride, radix)
+_layout_digit(code, shift, mask) = (code >> shift) % Int & mask
 operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, space, precomp; kwargs...) =
     chunked_operator_indices_and_amplitudes_generic!(accumulator, term, space, precomp, 1:dim(space), 0; kwargs...)
 # `_terms_matrix` builds the sum of the terms: `KronTerm`s on spaces with codes for the eager formats, and the symbolic
