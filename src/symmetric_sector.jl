@@ -293,6 +293,7 @@ function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::Kro
     Hk = _sector(_input_space(ax))
     column = @inline function (acc, j, col_code, cols)
         emit = @inline function (code, amp)
+            isnothing(code) && return _skip_outside_code(projection, code, col_code, Hk.parent)
             t = _position(coords, code)
             iszero(t) && return projection || _skip_outside(t, projection, _code_state(code, Hk.parent), _code_state(col_code, Hk.parent), Hk.parent)
             c, a = _orbit_entry(Hk, t, orbits[j], amp)
