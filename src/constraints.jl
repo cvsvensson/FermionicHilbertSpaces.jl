@@ -239,16 +239,30 @@ function sector_function(constraint::ProductConstraint, space::AbstractHilbertSp
     end
     subspace_functions = map(cons -> sector_function(cons, space), grouping)
     V = mapreduce(f -> nonmissingtype(Base.promote_op(f, statetype(space))), promote_type, subspace_functions; init = Union{})
-    function sector(state)
+    return _product_sector(keep, subspace_functions, Vector{V}(undef, length(grouping)), _pack_labels(V, Val(length(grouping))))
+end
+function _product_sector(keep, fs, buffer, pack)
+    return function sector(state)
         keep(state) || return missing
-        sectors = Vector{V}(undef, length(subspace_functions))
-        for (i, f) in enumerate(subspace_functions)
+        for (i, f) in enumerate(fs)
             label = f(state)
             ismissing(label) && return missing
-            sectors[i] = label
+            buffer[i] = label
         end
-        return isconcretetype(V) ? sectors : map(identity, sectors) # narrow the element type
+        return pack(buffer)
     end
+end
+# States are grouped by tuples of a few labels, since hashing a tuple is much faster than hashing a vector and needs no
+# allocation; `sector_label` turns them into the vectors that label the sectors.
+struct TupleLabel{T}
+    labels::T
+end
+Base.isless(a::TupleLabel, b::TupleLabel) = isless(a.labels, b.labels)
+sector_label(qn) = qn
+sector_label(qn::TupleLabel) = collect(qn.labels)
+function _pack_labels(::Type{V}, ::Val{N}) where {V, N}
+    isconcretetype(V) || return labels -> map(identity, labels) # narrow the element type
+    return N <= 32 ? labels -> TupleLabel(ntuple(i -> labels[i], Val(N))) : copy # long tuples are slow to compile
 end
 # A closure: calling a `ComposedFunction` around the sector function is a dynamic call to `Base.call_composed` per state.
 function filter_function(c::AbstractConstraint, space::AbstractHilbertSpace)
@@ -308,6 +322,10 @@ constrain_space
     H = hilbert_space(f, labels, qn)
     @test dim(H) == 2^4
     @test all(isone ∘ dim, sectors(H))
+    for n in (3, 40)
+        Hn = hilbert_space(f, 1:n, NumberConservation(1))
+        @test collect(quantumnumbers(constrain_space(Hn, prod(NumberConservation(0:1, hilbert_space(f[l])) for l in 1:n)))) == reverse([[Int(l == k) for l in 1:n] for k in 1:n])
+    end
     H = hilbert_space(f, 1:3)
     @test NoConstraint() * NoConstraint() == NoConstraint()
     @test constrain_space(H, NumberConservation(1) * NoConstraint()) == constrain_space(H, NoConstraint() * NumberConservation(1)) == constrain_space(H, NumberConservation(1))
