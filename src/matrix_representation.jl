@@ -490,6 +490,7 @@ function _foldl_columns(f, acc, coords::CodeCoordinates, factors, incols)
     return acc
 end
 # On full codes the local columns are counted up instead of divided out of the codes, as divisions dominate.
+# The strides `r` are integers here, as a `CodeLayout` is only made for listed codes.
 function _foldl_columns(f, acc, coords::FullCodes, factors, incols)
     first_code = first(coords.codes) + first(incols) - 1
     counters = map(((A, r),) -> (rem(first_code, r), rem(div(first_code, r), size(A, 2))), factors)
@@ -539,6 +540,7 @@ function code_layout(spaces, support)
     end
     return CodeLayout(runs, [sum(((s, d, l),) -> rem(div(i, l), d) * s, runs) for i in 0:(localstride - 1)])
 end
+# The groups of a factor with a stride are consecutive, so its local column is one digit of radix `d`, their dimension.
 @inline _local_column(stride::Integer, d, code) = _split_digit(code, stride, d)
 @inline function _local_column(layout::CodeLayout, _, code)
     c = 0
