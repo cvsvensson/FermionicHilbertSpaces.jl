@@ -13,7 +13,7 @@ using FermionicHilbertSpaces: AbstractHilbertSpace, AbstractSubspace, Axes, Cons
     RootKeyedIndex, _SpaceMapping,
     SpinSpace, TruncatedBosonicHilbertSpace, TupleConcretizer, __concretize,
     _exact_codes, chunked_operator_indices_and_amplitudes_generic!, dim, _encoded, mat_eltype, nbr_of_modes, precomputation_before_operator_application,
-    state_index, state_key, subspace_index, subspace_states, tensor_product
+    state_key, subspace_index, subspace_states, tensor_product
 
 const GPUSparseMatrix = Union{AbstractGPUSparseMatrixCSC, AbstractGPUSparseMatrixCSR}
 

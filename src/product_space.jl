@@ -6,7 +6,7 @@ combine_into_group(group_id, spaces) = length(spaces) == 1 ? only(spaces) : thro
 # are bit fields: dividing a wide integer by another radix costs about a microsecond.
 function _code_radices(dims)
     prod(big, dims) <= typemax(Int) && return tuplemap(Int, dims)
-    T = code_type(sum(d -> Base.top_set_bit(d - 1), dims))
+    T = code_type(sum(d -> ndigits(d - 1; base = 2, pad = 0), dims))
     return tuplemap(d -> T(nextpow(2, d)), dims)
 end
 """
