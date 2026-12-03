@@ -74,10 +74,11 @@ end
 function _code_offsets(full_space, space)
     gs = groups(space)
     p = findfirst(==(first(gs)), full_space.factors)
-    range = something(p, 0):(something(p, 0) + length(gs) - 1)
-    !isnothing(p) && last(range) <= length(full_space.factors) && all(map(==, gs, full_space.factors[range])) || return nothing
+    isnothing(p) && return nothing
+    range = p:(p + length(gs) - 1)
+    last(range) <= length(full_space.factors) && all(map(==, gs, full_space.factors[range])) || return nothing
     codes = _group_codes(space, full_space.radices[range])
-    return isnothing(codes) ? nothing : collect(codes .* _code_stride(full_space.radices, p))
+    return isnothing(codes) ? nothing : codes .* _code_stride(full_space.radices, p)
 end
 # The codes of the states of `space` in the mixed radix `radices` of its groups, or `nothing` if it has no such codes.
 # The code of a state of a single group is its digit.
@@ -94,7 +95,7 @@ default_process_result(state, spaces) = copy(state)
 function generate_states(spaces, constraint, ::Type{B} = Any; partial_processor = nothing, process_result = default_process_result, valid_final_state = state -> true) where {B}
     results = B[]
     emit = (partial, _) -> (state = process_result(partial, spaces); valid_final_state(state) && push!(results, state))
-    generate!(emit, spaces, constraint, partial_processor, [zeros(Int, length(basisstates(space))) for space in spaces])
+    generate!(emit, spaces, constraint, partial_processor, [zeros(Int, dim(space)) for space in spaces])
     return results
 end
 # Calls `emit(partial, code)` for each accepted state, where `code` sums `offsets[depth][i]` over the positions `i` of its
