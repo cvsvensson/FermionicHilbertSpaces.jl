@@ -250,6 +250,7 @@ function sector_function(constraint::ProductConstraint, space::AbstractHilbertSp
         return isconcretetype(V) ? sectors : map(identity, sectors) # narrow the element type
     end
 end
+# A closure: calling a `ComposedFunction` around the sector function is a dynamic call to `Base.call_composed` per state.
 function filter_function(c::AbstractConstraint, space::AbstractHilbertSpace)
     f = sector_function(c, space)
     return state -> !ismissing(f(state))
