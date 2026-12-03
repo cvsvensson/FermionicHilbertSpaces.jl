@@ -195,7 +195,7 @@ function _skip_outside(outind, p::OutsideFlag, newstate, state, space)
     p.flag[1] = true
     return true
 end
-_skip_outside_code(p::OutsideFlag, key, key0, space) = _skip_outside(0, p, nothing, nothing, space)
+_skip_outside_code(p::OutsideFlag, code, col_code, space) = _skip_outside(0, p, nothing, nothing, space)
 
 @kernel function _column_kernel!(sink, space, coords, termgroups, coeff, projection)
     j = @index(Global)
