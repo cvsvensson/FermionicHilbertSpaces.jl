@@ -542,8 +542,8 @@ function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::Kro
     return _foldl_columns(column, accumulator, coords, term.factors, input_inds)
 end
 # `_skip_outside` for an entry with the code `code` outside the space, decoding the states only to throw
-_skip_outside_code(projection, ::Nothing, col_code, space) = _skip_outside(0, projection)
-_skip_outside_code(projection, code, col_code, space) = projection || _skip_outside(0, projection, _code_state(code, space), _code_state(col_code, space), space)
+_skip_outside_code(projection::Bool, ::Nothing, col_code, space) = _skip_outside(0, projection)
+_skip_outside_code(projection::Bool, code, col_code, space) = projection || _skip_outside(0, projection, _code_state(code, space), _code_state(col_code, space), space)
 _nentries(term::StoredKronTerm, coords::FullCodes, incols) =
     _foldl_columns((n, _, _, cols) -> n + prod(map(((A, _), c) -> length(nzrange(A, c + 1)), term.factors, cols)), 0, coords, term.factors, incols)
 _total_nentries(term::StoredKronTerm, ::FullCodes, N) = prod(map(((A, _),) -> nnz(A), term.factors)) * div(N, prod(map(((A, _),) -> size(A, 2), term.factors)))
