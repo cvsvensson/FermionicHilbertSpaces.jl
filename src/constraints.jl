@@ -24,7 +24,7 @@ function branch_constraint(constraint::ProductConstraint, space)
     sums = SumConstraint[c for c in prunable if c isa SumConstraint]
     branches = AbstractConstraint[branch_constraint(c, space) for c in prunable if !(c isa SumConstraint)]
     isempty(sums) || push!(branches, branch_constraint(sums, space))
-    return ProductConstraint(map(identity, branches))
+    return length(branches) == 1 ? only(branches) : ProductConstraint(map(identity, branches))
 end
 supports_branch_pruning(c::ProductConstraint) = any(supports_branch_pruning, c.constraints)
 supports_filtering(c::ProductConstraint) = any(supports_filtering, c.constraints)
