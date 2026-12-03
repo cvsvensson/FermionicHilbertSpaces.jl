@@ -372,7 +372,7 @@ _position(coords::CodeCoordinates, code) = _key_position(coords.index, code + 1)
 # states (see `code_coordinates`), with their diagonals merged as in `_split_diagonals`. Terms are summed on their
 # supports (see `_sum_supports`), so each sum is embedded with identities once instead of once per term. Terms on groups
 # with a larger matrix, and on a product space terms on groups that are not consecutive, are products of factors on
-# single groups.
+# single groups. Terms on a group whose matrix is not built are products of computed factors (`LocalOperator`s).
 function _grouped_terms(op::NCAdd, bases, space, ::Type{T}; projection = false, diagonal_dim = MAX_SUM_DIM, tree_split = 10, kwargs...) where {T}
     spaces = groups(_input_space(space))
     terms = _partitioned_terms(NCterms(op), bases, spaces)
@@ -381,7 +381,7 @@ function _grouped_terms(op::NCAdd, bases, space, ::Type{T}; projection = false, 
     # A group's matrix is built when it is no larger than the matrices the caller builds anyway. Without `projection`,
     # the matrix of a constrained group would throw for group states that the subspace does not contain.
     tabulated(n) = dim(spaces[n]) <= max(MAX_SUM_DIM, dim(_input_space(space))) &&
-        (projection || space isa ProductSpace || !isconstrained(spaces[n]))
+        (projection || !(isconstrained(_input_space(space)) || isconstrained(_output_space(space))) || !isconstrained(spaces[n]))
     symbolic = filter(p -> !all(tabulated, p.inds), terms)
     # A sum on all groups would be the whole matrix, which the caller then builds a second time
     maxdim = min(MAX_SUM_DIM, dim(_input_space(space)) ÷ 2)
@@ -391,7 +391,7 @@ function _grouped_terms(op::NCAdd, bases, space, ::Type{T}; projection = false, 
     sums = [(_support_sum(ps, support, spaces, local_repr; tree_split, projection, kwargs...), support) for (support, ps) in by_support if _summable(support, spaces, coords, maxdim)]
     sums = [KronTerm(((A, _layout(coords, spaces, support)),)) for (A, support) in _split_diagonals(sums, spaces, diagonal_dim)]
     rest = Any[p for (support, ps) in by_support if !_summable(support, spaces, coords, maxdim) for p in ps]
-    return [sums; _kron_terms(rest, coords, spaces, local_repr; projection, kwargs...); symbolic]
+    return [sums; _kron_terms(rest, coords, spaces, local_repr; projection, kwargs...); [_computed_term(p, coords) for p in symbolic]]
 end
 # The products `prodops` by the support of their sum: the groups from their first to their last group, or their own
 # groups when the matrix on that range has more than `maxdim` columns. Products on fewer groups join the smallest
@@ -483,7 +483,54 @@ end
 struct KronTerm{F <: Tuple}
     factors::F
 end
-mat_eltype(term::KronTerm) = eltype(first(first(term.factors)))
+mat_eltype(term::KronTerm) = mapreduce(eltype ∘ first, promote_type, term.factors)
+__concretize(term::KronTerm, _) = term
+# A factor whose column for the local digit `c` is the image of `basisstate(c + 1, space)` under `op`. `radix` is the
+# radix of the group's digit in the codes.
+struct LocalOperator{O, S, P, R}
+    op::O
+    space::S
+    precomp::P
+    radix::R
+end
+LocalOperator(op, space, radix) = LocalOperator(op, space, precomputation_before_operator_application(op, space), radix)
+Base.eltype(F::LocalOperator) = mat_eltype(F.op)
+# Every product is one term of factors on single groups, with tuple factors so that it is isbits on a GPU
+_computed_term(p::ProductOperator, coords) = KronTerm(
+    map(
+        (op, space, n) -> (
+            LocalOperator(__concretize(op, TupleConcretizer()), space, coords.radices[n]),
+            _code_stride(coords.radices, n),
+        ), p.ops, p.spaces, Tuple(p.inds)
+    )
+)
+# The image `(state, newstate, amp)` of the state with the local digit `c` of `space`
+@inline function _local_image(op, space, precomp, c)
+    # Callers pass a digit of a basis state of `space`, from a code or `state_index - 1`, so `0 <= c < dim(space)`
+    state = @inbounds basisstate(_digit_index(c, space), space)
+    return (state, _apply_local_operators(op, state, space, precomp)...)
+end
+# Calls `f(row, amp)` for the entries of column `c + 1` of a factor. Row `0` is a state outside a constrained group.
+@inline function _foreach_entry(f, A::SparseMatrixCSC, c)
+    rows, vals = rowvals(A), nonzeros(A)
+    for p in nzrange(A, c + 1)
+        f(rows[p], vals[p])
+    end
+    return
+end
+@inline function _foreach_entry(f, F::LocalOperator, c)
+    state, newstate, amp = _local_image(F.op, F.space, F.precomp, c)
+    iszero(amp) && return
+    row = state_index(newstate, F.space)
+    # As in `_skip_outside`, an image outside a transposed group is an element of a column outside the space
+    iszero(row) && isbasisstate(_keep_transposed_parts(newstate, state, F.space), F.space) && return
+    return f(row, amp)
+end
+_ncols(A::SparseMatrixCSC) = size(A, 2)
+_ncols(F::LocalOperator) = F.radix
+_max_column_entries(A::SparseMatrixCSC) = maximum(diff(SparseArrays.getcolptr(A)); init = 0)
+_max_column_entries(::LocalOperator) = 1
+const StoredKronTerm = KronTerm{<:Tuple{Vararg{Tuple{SparseMatrixCSC, Any}}}}
 precomputation_before_operator_application(::KronTerm, space::AbstractHilbertSpace) = code_coordinates(space)
 # Symbolic terms act on the states of the input space
 precomputation_before_operator_application(op, ax::Axes) = precomputation_before_operator_application(op, _input_space(ax))
@@ -492,31 +539,31 @@ function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::Kro
     Hout = _output_space(space)
     column = @inline function (acc, j, col_code, cols)
         # On one space, an entry whose code is `col_code` is in row `j`
+        # `code === nothing` for an image outside a constrained group
         emit = @inline function (code, amp)
-            out = !(space isa Axes) && code == col_code ? j : _position(coords, code)
-            return if !iszero(out)
-                push_inds_amps!(acc, out, j - col_offset, amp)
-            elseif !projection
-                _skip_outside(out, projection, _code_state(code, Hout), _code_state(col_code, Hout), Hout)
-            end
+            out = isnothing(code) ? 0 : !(space isa Axes) && code == col_code ? j : _position(coords, code)
+            return iszero(out) ? _skip_outside_code(projection, code, col_code, Hout) : push_inds_amps!(acc, out, j - col_offset, amp)
         end
         _push_kron_entries!(emit, term.factors, cols, col_code, true)
         return acc
     end
     return _foldl_columns(column, accumulator, coords, term.factors, input_inds)
 end
-_nentries(term::KronTerm, coords::FullCodes, incols) =
+# `_skip_outside` for an entry with the code `code` outside the space, decoding the states only to throw
+_skip_outside_code(projection::Bool, ::Nothing, col_code, space) = _skip_outside(0, projection)
+_skip_outside_code(projection::Bool, code, col_code, space) = projection || _skip_outside(0, projection, _code_state(code, space), _code_state(col_code, space), space)
+_nentries(term::StoredKronTerm, coords::FullCodes, incols) =
     _foldl_columns((n, _, _, cols) -> n + prod(map(((A, _), c) -> length(nzrange(A, c + 1)), term.factors, cols)), 0, coords, term.factors, incols)
-_total_nentries(term::KronTerm, ::FullCodes, N) = prod(map(((A, _),) -> nnz(A), term.factors)) * div(N, prod(map(((A, _),) -> size(A, 2), term.factors)))
-# An upper bound on a subspace, where the columns hold different numbers of entries
-_total_nentries(term::KronTerm, coords, N) = N * prod(map(((A, _),) -> maximum(diff(SparseArrays.getcolptr(A)); init = 0), term.factors))
+_total_nentries(term::StoredKronTerm, ::FullCodes, N) = prod(map(((A, _),) -> nnz(A), term.factors)) * div(N, prod(map(((A, _),) -> size(A, 2), term.factors)))
+# An upper bound on a subspace, where the columns hold different numbers of entries, or for computed factors
+_total_nentries(term::KronTerm, coords, N) = N * prod(map(_max_column_entries ∘ first, term.factors))
 
 # `acc = f(acc, j, code, cols)` for the columns `j` in `incols`, with codes `code`, where column `j` of the term
 # draws on the 0-based local column `cols[k]` of factor k.
 function _foldl_columns(f, acc, coords::CodeCoordinates, factors, incols)
     for j in incols
         code = coords.codes[j]
-        acc = f(acc, j, code, map(((A, layout),) -> _local_column(layout, size(A, 2), code), factors))
+        acc = f(acc, j, code, map(((A, layout),) -> _local_column(layout, _ncols(A), code), factors))
     end
     return acc
 end
@@ -524,12 +571,12 @@ end
 # The strides `r` are integers here, as `_summable` allows a `CodeLayout` only for listed codes.
 function _foldl_columns(f, acc, coords::FullCodes, factors, incols)
     first_code = first(coords.codes) + first(incols) - 1
-    counters = map(((A, r),) -> (rem(first_code, r), rem(div(first_code, r), size(A, 2))), factors)
+    counters = map(((A, r),) -> (rem(first_code, r), rem(div(first_code, r), _ncols(A))), factors)
     for j in incols
         acc = f(acc, j, first_code + j - first(incols), map(last, counters))
         counters = map(factors, counters) do (A, r), (q, c)
             q + 1 < r && return (q + 1, c)
-            return (0, c + 1 == size(A, 2) ? 0 : c + 1)
+            return (0, c + 1 == _ncols(A) ? 0 : c + 1)
         end
     end
     return acc
@@ -539,9 +586,13 @@ end
 @inline _push_kron_entries!(emit, ::Tuple{}, ::Tuple{}, code, amp) = (emit(code, amp); nothing)
 @inline function _push_kron_entries!(emit, factors, cols, code, amp)
     (A, layout), c = first(factors), first(cols)
-    rows, vals = rowvals(A), nonzeros(A)
-    for p in nzrange(A, c + 1)
-        _push_kron_entries!(emit, Base.tail(factors), Base.tail(cols), code + _code_shift(layout, rows[p], c), amp * vals[p])
+    _foreach_entry(A, c) do row, val
+        @inline # as the loop over the entries, which a call per entry slows several times
+        if iszero(row)
+            emit(nothing, amp * val)
+        else
+            _push_kron_entries!(emit, Base.tail(factors), Base.tail(cols), code + _code_shift(layout, row, c), amp * val)
+        end
     end
     return nothing
 end
@@ -1363,6 +1414,22 @@ end
     @test M isa SparseMatrixCSC{Float64}
     @test M ≈ kron(I(dim(Hb)), Ms, Mf) + kron(Mb, I(dim(Hs) * dim(Hf))) + adjoint(kron(I(dim(Hb)), Ms, Mf) + kron(Mb, I(dim(Hs) * dim(Hf))))
     @test representation(2 * f[1]' * f[2] * b[1]' + hc, H) isa SparseMatrixCSC{Float64}
+end
+
+@testitem "Products on a group whose matrix is not built" begin
+    @fermions f
+    @boson b
+    # The fermion group has more states than `H`, so its matrix is not built
+    H = tensor_product(hilbert_space(f, 1:13, NumberConservation(2)), hilbert_space(b, 2))
+    Hfull = tensor_product(hilbert_space(f, 1:13), hilbert_space(b, 2))
+    op = (1 + 2im) * f[1]' * f[13] * b' + f[2]' * f[5]' * f[3] * f[4] + hc
+    inds = [state_index(s, Hfull) for s in basisstates(H)]
+    ref = representation(op, Hfull)[inds, inds]
+    L = representation(op, H, :lazy)
+    x = rand(ComplexF64, dim(H))
+    @test representation(op, H) ≈ ref
+    @test L * x ≈ ref * x
+    @test transpose(L) * x ≈ transpose(ref) * x
 end
 
 @testitem "Dense/sparse/lazy matrix representation agree" begin

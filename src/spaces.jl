@@ -251,33 +251,6 @@ isconstrained(H::AbstractAtomicHilbertSpace) = false
 partial_trace_phase_factor(f1, f2, ::AbstractAtomicHilbertSpace) = 1
 
 
-struct InternalRep{T}
-    data::T
-end
-_internal_rep(state, space, ::Type{T}) where T = InternalRep{T}(internal_rep(state, space, T))
-_physical_rep(state::InternalRep, space_or_type) = physical_rep(state.data, space_or_type)
-Base.convert(::Type{B}, state::InternalRep{T}) where {B<:AbstractBasisState,T} = _physical_rep(state, B)
-"""
-    physical_rep(n::Int, ::Type{B}) -> B
-
-The basis state of type `B` that the integer `n` from [`internal_rep`](@ref) stands for. A custom state type implements
-both to let product spaces act on integers.
-"""
-function physical_rep end
-physical_rep(state, space::AbstractHilbertSpace) = physical_rep(state, statetype(space))
-"""
-    internal_rep(state, space, ::Type{Int}) -> Int
-    physical_rep(n::Int, ::Type{B}) -> B
-
-Convert a basis state of type `B` to an integer and back, with
-`physical_rep(internal_rep(state, space, Int), B) == state`. When every group of a product
-space has these methods, operators on the product space act on the integers instead of on
-the states. Without them, the product space uses the states directly, which is slower.
-A product with a fermionic group of 63 or more modes uses a wider signed integer type in place
-of `Int`, so methods for any `T<:Integer` keep the integer path there.
-"""
-internal_rep(state, space, ::Type{T}) where T = internal_rep(state, parent(space), T)
-
 """
     apply_local_operator(kind, state, space, precomp) -> (newstate, amplitude)
 

@@ -40,7 +40,7 @@ atomic_id(H::GenericHilbertSpace) = H.label
 add_tag(H::GenericHilbertSpace, tag) = GenericHilbertSpace(tag_label(H.label, tag), H.basisstates, H.state_index)
 
 @testitem "GenericHilbertSpace, ProductSpace" begin
-    using FermionicHilbertSpaces: Kets, fast_path
+    using FermionicHilbertSpaces: Kets
     using LinearAlgebra
     H1 = GenericHilbertSpace(:A, [:a, :b])
     custom_state_index(s) = begin
@@ -79,10 +79,7 @@ add_tag(H::GenericHilbertSpace, tag) = GenericHilbertSpace(tag_label(H.label, ta
     @test P3 == P2
     @test_throws ArgumentError tensor_product(Hf, P2)
 
-    # GenericHilbertSpace does not define internal_rep/physical_rep,
-    # so constrained product spaces must dispatch through the slow operator path.
     Hmixed = tensor_product(constrain_space(Hf, NumberConservation()), H1)
-    @test ismissing(fast_path(Hmixed))
     vg = Kets(H1)
     opg = vg(:a) * vg(:b)'
     op = opg * (f[1]' * f[1])
