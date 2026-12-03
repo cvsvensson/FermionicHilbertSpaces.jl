@@ -21,10 +21,10 @@ rewrap(H::SectorHilbertSpace, parent) = SectorHilbertSpace(rewrap(H.space, paren
 map_parent(f, H::SectorHilbertSpace) = SectorHilbertSpace(map_parent(f, H.space), H.sectors, map_spaces(f, H.constraint))
 
 function sector_space(space, states, sector_function, constraint)
-    parent, members = unnest(space, states)
-    members = members isa AbstractVector ? members : collect(members)
+    parent, _members = unnest(space, states)
+    members = _members isa AbstractVector ? _members : collect(_members)
     positions = groupby(i -> sector_function(members[i]), eachindex(members), Int)
-    order = collect(Iterators.flatten(values(positions)))
+    order = reduce(vcat, collect(values(positions)); init = Int[])
     lengths = OrderedDict{keytype(positions), Int}(qn => length(p) for (qn, p) in positions)
     return _sector_space(parent, order == eachindex(members) ? members : members[order], lengths, constraint)
 end
