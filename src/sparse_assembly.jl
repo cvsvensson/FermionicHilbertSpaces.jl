@@ -77,7 +77,7 @@ end
 # A nonempty range of columns that fits in one block is built by `sparse!` from that block. A matrix of more than
 # one block can have room for more entries in its vectors.
 # `precomps` holds pairs `(term, precomp)` from `_precomputed_terms`.
-function _blocked_sparse_matrix(::Type{T}, precomps, coeff, space, incols=1:dim(_input_space(space)); kwargs...) where T
+function _blocked_sparse_matrix(::Type{T}, precomps, coeff, space, incols = 1:dim(_input_space(space)); kwargs...) where {T}
     N = dim(_output_space(space))
     Nin = dim(_input_space(space))
     M = length(incols)

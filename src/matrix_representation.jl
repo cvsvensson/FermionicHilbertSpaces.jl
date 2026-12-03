@@ -629,7 +629,7 @@ function sparse_matrix_accumulator(::Type{T}, (N, M)) where T
     return (outinds, ininds, amps)
 end
 # Adds `coeff` at the diagonal entries of the columns `cols`, stored at the column indices `cols .- col_offset`
-function add_identity!!((outinds, ininds, amps), coeff, space, cols=1:dim(space), col_offset=0; _...)
+function add_identity!!((outinds, ininds, amps), coeff, space, cols = 1:dim(space), col_offset = 0; _...)
     append!(outinds, cols)
     append!(ininds, cols .- col_offset)
     append!(amps, Fill(coeff, length(cols)))
@@ -1305,9 +1305,11 @@ end
     Sz = sum(S[k][:z] for k in 1:6)
     Hspin = hilbert_space(S, 1:6)
     Hb = hilbert_space(b, 1:3, 4)
-    cases = [(sum(S[k][:+] for k in 1:6), Hspin, hilbert_space(S, 1:6, Sz => 1), hilbert_space(S, 1:6, Sz => 0), false),
+    cases = [
+        (sum(S[k][:+] for k in 1:6), Hspin, hilbert_space(S, 1:6, Sz => 1), hilbert_space(S, 1:6, Sz => 0), false),
         (b[1]' + 0.5 * b[2]' * b[3]' * b[3] + 0.1, Hb, hilbert_space(b, 1:3, 4, NumberConservation(3)), hilbert_space(b, 1:3, 4, NumberConservation(2)), true),
-        (S[1][:+] * S[2][:z] + 0.3, Hspin, hilbert_space(S, 1:6, Sz => -1:1), Hspin, true)]
+        (S[1][:+] * S[2][:z] + 0.3, Hspin, hilbert_space(S, 1:6, Sz => -1:1), Hspin, true),
+    ]
     for (op, H, Hout, Hin, projection) in cases
         blk = change_basis(representation(op, H), H => Axes(Hout, Hin); projection = true)
         L = representation(op, Axes(Hout, Hin), :lazy; projection)

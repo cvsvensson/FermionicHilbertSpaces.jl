@@ -24,7 +24,7 @@ function _state_chunk_data(space, chunking::ThreadedChunking)
     scheduler = chunking.scheduler
     scheduler isa Scheduler || throw(ArgumentError("The chunking scheduler must be an OhMyThreads `Scheduler`, got a `$(typeof(scheduler))`."))
     n = get_nchunks(scheduler)
-    basis_chunks = collect(chunks(1:dim(_input_space(space)); n, split=Consecutive()))
+    basis_chunks = collect(chunks(1:dim(_input_space(space)); n, split = Consecutive()))
     return isempty(basis_chunks) ? [1:0] : basis_chunks
 end
 

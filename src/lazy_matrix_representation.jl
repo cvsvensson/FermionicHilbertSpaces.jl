@@ -68,7 +68,7 @@ end
 
 
 # The default cache, `similar(input, T, dims)`, fails for lengths that do not fit in an `Int`.
-function scimloperator(L::LazyOperator, input=Vector{eltype(L)}(undef, size(L, 2)), output=size(L, 1) == size(L, 2) ? input : similar(input, size(L, 1)); kwargs...)
+function scimloperator(L::LazyOperator, input = Vector{eltype(L)}(undef, size(L, 2)), output = size(L, 1) == size(L, 2) ? input : similar(input, size(L, 1)); kwargs...)
     SciMLOperators.FunctionOperator(L, input, output; ishermitian=ishermitian(L), op_adjoint=adjoint(L), isconstant=true, T=eltype(L), islinear=true, batch=true, cache=(similar(input), similar(output)), kwargs...)
 end
 
@@ -275,8 +275,8 @@ function get_input(rep::LazyRepr{Symbol}, H)
     rep.input == :sparse && return _sparse_input(H)
 end
 
-function _term_matrix_representation(op::Union{NCMul,ProductOperator}, H, rep::LazyRepr, chunking; kwargs...)
-    scimloperator(LazyOperator(op, H, chunking; kwargs...), get_input(rep, _input_space(H)))
+function _term_matrix_representation(op::Union{NCMul, ProductOperator}, H, rep::LazyRepr, chunking; kwargs...)
+    return scimloperator(LazyOperator(op, H, chunking; kwargs...), get_input(rep, _input_space(H)))
 end
 
 function _matrix_representation(op::NCAdd, bases, space, rep::LazyRepr, chunking; kwargs...)
