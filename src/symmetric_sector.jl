@@ -227,11 +227,13 @@ TransposedSpace(H::SymmetricSector) = SymmetricSector(TransposedSpace(H.parent),
 
 # A symmetric sector, or a subspace of one, with the orbit indices of its basis states
 const _OrbitSpace = Union{SymmetricSector, AbstractSubspace{<:OrbitRep, <:SymmetricSector}}
+_sector(H::SymmetricSector) = H
+_sector(H::AbstractSubspace{<:OrbitRep, <:SymmetricSector}) = parent(H)
 _orbits(H::SymmetricSector) = (H, 1:dim(H))
 _orbits(H::AbstractSubspace{<:OrbitRep, <:SymmetricSector}) = (parent(H), [state.index for state in basisstates(H)])
 
 _amplitude_eltype(H::SymmetricSector) = eltype(H.amplitudes)
-_precomputation_before_operator_application(op, H::_OrbitSpace) = _precomputation_before_operator_application(op, parent(first(_orbits(H))))
+_precomputation_before_operator_application(op, H::_OrbitSpace) = _precomputation_before_operator_application(op, parent(_sector(H)))
 _check_operator(op, H::SymmetricSector) = _check_invariant(op, H)
 # The two elements ⟨c′|op|c⟩ and conj(⟨c|op|c′⟩) are computed from different representatives and round differently.
 _symmetrize(M::Union{Matrix{T}, SparseMatrixCSC{T}}, op, ::_OrbitSpace) where {T <: Union{AbstractFloat, Complex{<:AbstractFloat}}} =
@@ -239,7 +241,7 @@ _symmetrize(M::Union{Matrix{T}, SparseMatrixCSC{T}}, op, ::_OrbitSpace) where {T
 # The output index of a basis state is its orbit in the input space, so both spaces must share the orbits.
 function _check_operator(op, ax::Axes{<:Tuple{_OrbitSpace, _OrbitSpace}})
     Hout, Hin = ax.spaces
-    first(_orbits(Hout)) == first(_orbits(Hin)) || throw(_axes_error())
+    _sector(Hout) == _sector(Hin) || throw(_axes_error())
     return _check_operator(op, Hin)
 end
 _check_operator(op, ::Axes{<:Tuple{_OrbitSpace, AbstractHilbertSpace}}) = throw(_axes_error())
@@ -267,8 +269,8 @@ function _orbit_entry(H::SymmetricSector, t, n, amp)
     return c, T(amp * _amplitude_ratio(H.transposed ? q : conj(q), H.norms[n], H.order, _precision(typeof(amp))))
 end
 # On a parent with codes, terms are `KronTerm`s applied to the codes of the representatives.
-function code_coordinates(H::_OrbitSpace)
-    Hk, orbits = _orbits(H)
+code_coordinates(H::_OrbitSpace) = _representative_codes(_orbits(H)...)
+function _representative_codes(Hk, orbits)
     coords = code_coordinates(Hk.parent)
     isnothing(coords) && return nothing
     return CodeCoordinates(coords.codes[Hk.reps[orbits]], coords.index, coords.radices)
@@ -276,18 +278,16 @@ end
 # The orbit of each column of `Hin` and the column in `Hout` of each orbit, `0` for an orbit outside `Hout`
 precomputation_before_operator_application(term::KronTerm, H::_OrbitSpace) = precomputation_before_operator_application(term, Axes(H, H))
 function precomputation_before_operator_application(::KronTerm, ax::Axes{<:Tuple{_OrbitSpace, _OrbitSpace}})
-    Hin = _input_space(ax)
-    Hk, orbits = _orbits(Hin)
+    Hk, orbits = _orbits(_input_space(ax))
     columns = zeros(Int, dim(Hk))
     out = last(_orbits(_output_space(ax)))
     columns[out] = eachindex(out)
-    return code_coordinates(Hin), orbits, columns
+    return _representative_codes(Hk, orbits), orbits, columns
 end
 chunked_operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, H::_OrbitSpace, precomp::Tuple, args...; kwargs...) =
     chunked_operator_indices_and_amplitudes_generic!(accumulator, term, Axes(H, H), precomp, args...; kwargs...)
 function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, ax::Axes{<:Tuple{_OrbitSpace, _OrbitSpace}}, (coords, orbits, columns)::Tuple, input_inds, col_offset; projection = false, _...)
-    Hin = _input_space(ax)
-    Hk = Hin isa SymmetricSector ? Hin : parent(Hin)
+    Hk = _sector(_input_space(ax))
     column = @inline function (acc, j, col_code, cols)
         emit = @inline function (code, amp)
             t = _position(coords, code)
