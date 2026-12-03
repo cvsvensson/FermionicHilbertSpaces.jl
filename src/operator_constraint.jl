@@ -95,15 +95,16 @@ struct OperatorConstraint{O, U, H, D, A} <: AbstractConstraint
     terms::D
     allowed::A
 end
-# Keeps only the spaces that the operator acts on, as a tuple, so that its value is found without allocating.
+# Keeps only the spaces that the operator acts on, so that a state is split over few spaces.
 function with_spaces(c::OperatorConstraint, spaces)
-    terms = diagonal_terms(c.op, collect(spaces))
+    spaces = collect(spaces)
+    terms = diagonal_terms(c.op, spaces)
     rule, allowed = _resolve_on_values(c, _value_range(terms))
     used = sort!(unique!(reduce(vcat, terms.units; init = Int[])))
     isempty(used) && push!(used, 1) # a constant is still evaluated on a split of the state
     units = [map(u -> searchsortedfirst(used, u), us) for us in terms.units]
     terms = DiagonalTerms(terms.constant, units, terms.strides, terms.tables)
-    return OperatorConstraint(c.op, rule, Tuple(collect(spaces)[used]), terms, allowed)
+    return OperatorConstraint(c.op, rule, spaces[used], terms, allowed)
 end
 supply_missing_constraint_info(c::OperatorConstraint, space, spaces) = ismissing(c.spaces) ? with_spaces(c, spaces) : c
 # The terms index the states of each space by position, which tagging and transposing keep.
@@ -112,8 +113,12 @@ map_spaces(f, c::OperatorConstraint) = OperatorConstraint(c.op, c.rule, _map_spa
 branch_spaces(c::OperatorConstraint) = coalesce(c.spaces, ())
 supports_branch_pruning(c::OperatorConstraint) = !ismissing(ismissing(c.spaces) ? c.rule.allowed : c.allowed)
 function quantity_function(c::OperatorConstraint, space::AbstractHilbertSpace)
-    mapper, terms = state_mapper(space, c.spaces), c.terms
-    return state -> _operator_value(terms, map(state_index, unique_split_state(state, mapper), c.spaces))
+    spaces = Tuple(c.spaces)
+    return _quantity_function(c.terms, state_mapper(space, spaces), spaces)
+end
+# Takes the spaces as a tuple, so that the positions are found without allocating, while only this closure specializes on them.
+function _quantity_function(terms, mapper, spaces)
+    return state -> _operator_value(terms, map(state_index, unique_split_state(state, mapper), spaces))
 end
 Base.show(io::IO, c::OperatorConstraint) = (print(io, c.op); _show_rule(io, c.rule))
 
@@ -290,7 +295,7 @@ end
 # Prunes on the integer `(value - first(r)) / step(r)`, since rational arithmetic is much slower. The allowed values
 # off the lattice `r` are dropped, as no state has them.
 function _sum_terms(c::OperatorConstraint, allspaces)
-    units = collect(_subspace_positions(c.spaces, allspaces))
+    units = _subspace_positions(c.spaces, allspaces)
     r = _value_range(c.terms)
     tables = Vector{Int}[Int[(v - minimum(t)) // step(r) for v in t] for t in c.terms.tables]
     allowed = Int[searchsortedfirst(r, a) - 1 for a in c.allowed if a in r]
