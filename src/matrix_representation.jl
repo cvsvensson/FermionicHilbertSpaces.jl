@@ -760,6 +760,7 @@ function matrix_representation(op, ax::Axes, repr=EagerSparseRepr(); projection=
     Hout, Hin = _operator_axes(ax)
     Hout == Hin && return matrix_representation(op, Hin, repr; projection, chunking, kwargs...)
     repr = _matrix_format(repr)
+    repr isa Union{EagerSparseRepr, EagerDenseRepr, LazyRepr} || throw(ArgumentError("With `Axes(Hout, Hin)`, the format must be sparse, dense or lazy, got $(nameof(typeof(repr)))."))
     _check_operator(op, ax)
     _check_matrix_size(Hin)
     _check_matrix_size(Hout)
@@ -1326,6 +1327,7 @@ end
         @test representation(op, Axes(Hout, Hin), LazyRepr(X); projection) * X ≈ blk * X
     end
     @test size(representation(Sz, Axes(hilbert_space(S, 1:6, Sz => 10), Hspin); projection = true)) == (0, 64)
+    @test_throws ArgumentError representation(Sz, Axes(hilbert_space(S, 1:6, Sz => 0), Hspin), FermionicHilbertSpaces.PartitionedSparseRepr())
 end
 
 @testitem "Product-space term matrices padded by identities" begin
