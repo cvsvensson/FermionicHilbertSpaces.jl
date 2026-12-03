@@ -884,7 +884,7 @@ function _full_partial_trace!(mout, m, splits, H)
     return mout
 end
 # The entries `(K, J, s)` of `splits` with K ≠ 0, where state J of `H` splits into (K, b) with weight s, and the
-# ranges of `entries` that hold each complement state b, sorted by K.
+# ranges of `entries` that hold each complement state b.
 function _splits_by_complement(splits)
     nb = maximum(((K, b, _),) -> iszero(K) ? 0 : b, Iterators.flatten(splits); init = 0)
     ptr = zeros(Int, nb + 1)
@@ -900,9 +900,7 @@ function _splits_by_complement(splits)
         entries[next[b]] = (K, J, s)
         next[b] += 1
     end
-    ranges = [ptr[b]:(ptr[b + 1] - 1) for b in 1:nb]
-    foreach(r -> sort!(view(entries, r); by = first), ranges)
-    return entries, ranges
+    return entries, [ptr[b]:(ptr[b + 1] - 1) for b in 1:nb]
 end
 # Low-rank input m = U * transpose(V). The complement states that split off the same subsystem
 # states Ks form a group. With BU[k, (i, r)] = s * U[J, r] for the state J that splits into
@@ -910,6 +908,7 @@ end
 # place of s, each group adds BU * transpose(BV) to mout[Ks, Ks].
 function _full_partial_trace!(mout, m::LowRankMatrix, splits, H)
     entries, ranges = _splits_by_complement(splits)
+    foreach(r -> sort!(view(entries, r); by = first), ranges)
     Kall = first.(entries)
     groups = Dict{typeof(view(Kall, 1:0)), Vector{Int}}() # Ks => the complement states in the group
     for (b, r) in pairs(ranges)
