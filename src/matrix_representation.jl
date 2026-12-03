@@ -342,18 +342,20 @@ function _matrix_representation(op::NCAdd, bases, space, repr, chunking; kwargs.
 end
 # The largest dimension of the local matrices that sum terms, and of the diagonal blocks of lazy operators
 const MAX_SUM_DIM = 2^12
-# The codes of the states of a space (see `ProductCodes`) and the index of their positions, keyed by `code + 1`. On a
-# product space the codes are all of `0:dim-1` and the position is `code + 1`. `nothing` for a space without codes.
+# The codes of the states of a space (see `ProductCodes`) and the index of their positions, keyed by `code + 1`.
+# `nothing` for a space without codes.
 struct CodeCoordinates{V, I}
     codes::V
     index::I
 end
+# The coordinates of a product space: all codes `0:dim-1`, at the positions `code + 1`
+const FullCodes = CodeCoordinates{<:AbstractUnitRange, Nothing}
 code_coordinates(space) = nothing
 code_coordinates(space::ProductSpace) = CodeCoordinates(0:(dim(space) - 1), nothing)
 code_coordinates(space::AbstractSubspace) = _code_coordinates(subspace_states(space), subspace_index(space))
 _code_coordinates(states, index) = nothing
 _code_coordinates(states::ProductCodes, index::RootKeyedIndex) = CodeCoordinates(states.codes, index)
-_position(::CodeCoordinates{<:Any, Nothing}, code) = code + 1
+_position(::FullCodes, code) = code + 1
 _position(coords::CodeCoordinates, code) = _key_position(coords.index, code + 1)
 # The terms of `op` on the groups of `space`, as `KronTerm`s with factors of element type `T` acting on the codes of its
 # states (see `code_coordinates`), with their diagonals merged as in `_split_diagonals`.
@@ -375,9 +377,9 @@ function _grouped_terms(op::NCAdd, bases, space, ::Type{T}; projection = false, 
     # The factors of the KronTerms are sparse, so the local matrices are built sparse whatever the output format
     local_repr = EagerSparseRepr{T}()
     support_dim(support) = prod(n -> big(dim(spaces[n])), support)
-    # On consecutive codes, `_kron_mul!` and the counting fold of `_foldl_columns` read the local state of each factor
+    # On full codes, `_kron_mul!` and the counting fold of `_foldl_columns` read the local state of each factor
     # with a stride, so a sum on groups that are not consecutive needs listed codes.
-    summable(support) = support_dim(support) <= MAX_SUM_DIM && (_contiguous(support) || !(coords.codes isa AbstractUnitRange))
+    summable(support) = support_dim(support) <= MAX_SUM_DIM && (_contiguous(support) || !(coords isa FullCodes))
     by_support = Dict{Vector{Int}, Vector{Any}}()
     for prodop in terms
         range = collect(first(prodop.inds):last(prodop.inds))
@@ -472,9 +474,9 @@ function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::Kro
     end
     return _foldl_columns(column, accumulator, coords, term.factors, input_inds)
 end
-_nentries(term::KronTerm, coords::CodeCoordinates{<:AbstractUnitRange, Nothing}, incols) =
+_nentries(term::KronTerm, coords::FullCodes, incols) =
     _foldl_columns((n, _, _, cols) -> n + prod(map(((A, _), c) -> length(nzrange(A, c + 1)), term.factors, cols)), 0, coords, term.factors, incols)
-_total_nentries(term::KronTerm, ::CodeCoordinates{<:AbstractUnitRange, Nothing}, N) = prod(map(((A, _),) -> nnz(A), term.factors)) * div(N, prod(map(((A, _),) -> size(A, 2), term.factors)))
+_total_nentries(term::KronTerm, ::FullCodes, N) = prod(map(((A, _),) -> nnz(A), term.factors)) * div(N, prod(map(((A, _),) -> size(A, 2), term.factors)))
 # An upper bound on a subspace, where the columns hold different numbers of entries
 _total_nentries(term::KronTerm, coords, N) = N * prod(map(((A, _),) -> maximum(diff(SparseArrays.getcolptr(A)); init = 0), term.factors))
 
@@ -487,8 +489,8 @@ function _foldl_columns(f, acc, coords::CodeCoordinates, factors, incols)
     end
     return acc
 end
-# On consecutive codes the local columns are counted up instead of divided out of the codes, as divisions dominate.
-function _foldl_columns(f, acc, coords::CodeCoordinates{<:AbstractUnitRange}, factors, incols)
+# On full codes the local columns are counted up instead of divided out of the codes, as divisions dominate.
+function _foldl_columns(f, acc, coords::FullCodes, factors, incols)
     first_code = first(coords.codes) + first(incols) - 1
     counters = map(((A, r),) -> (rem(first_code, r), rem(div(first_code, r), size(A, 2))), factors)
     for j in incols
