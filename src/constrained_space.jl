@@ -161,6 +161,7 @@ has_arithmetic_state_index(H) = false
 
 const INDEX_TABLE_RATIO = 32 # maximum table entries per state
 const INDEX_TABLE_MAX_LENGTH = 2^28
+fits_index_table(maxkey, n) = maxkey <= min(INDEX_TABLE_RATIO * n, INDEX_TABLE_MAX_LENGTH)
 
 """
     root_keyed_index(space, states)
@@ -175,7 +176,7 @@ function root_keyed_index(space, states)
     ks = _parent_keys(states, space)
     minkey, maxkey = isempty(states) ? (1, 0) : extrema(ks)
     iszero(minkey) && return nothing
-    use_table = maxkey <= min(INDEX_TABLE_RATIO * length(states), INDEX_TABLE_MAX_LENGTH)
+    use_table = fits_index_table(maxkey, length(states))
     table, dict = zeros(Int32, use_table ? Int(maxkey) : 0), Dict{typeof(maxkey), Int}()
     fill_positions!(use_table ? table : sizehint!(dict, length(states)), ks, states)
     return RootKeyedIndex(table, dict)
@@ -215,6 +216,24 @@ _key_position(index::RootKeyedIndex, k) = checkbounds(Bool, index.table, k) ? In
 # Out of line: an inlined `Dict` lookup made the table lookups slower.
 @noinline _dict_position(dict, k) = get(dict, k, 0)
 state_position(d::Dict, state, parent) = get(d, state, 0)
+# The index of all combinations of the states of `spaces`, in the order of `Iterators.product`, as states of a parent
+# that `mapper` splits uniquely into them. Positions follow from those in `spaces`, so building it costs nothing.
+struct ProductIndex{M, S, T}
+    mapper::M
+    spaces::S
+    strides::T
+end
+ProductIndex(mapper, spaces::Tuple) = ProductIndex(mapper, spaces, cumprod((1, map(dim, Base.front(spaces))...)))
+function state_position(index::ProductIndex, state, parent)
+    iszero(state_index(state, parent)) && return 0 # the split ignores the modes outside `parent`
+    position = 1
+    for (substate, space, stride) in zip(unique_split_state(state, index.mapper), index.spaces, index.strides)
+        p = state_index(substate, space)
+        iszero(p) && return 0
+        position += stride * (p - 1)
+    end
+    return position
+end
 # Whether `state` has the type `B` up to type parameters, so that `state_index` of a space with states of type `B` accepts it.
 same_state_kind(state, ::Type{B}) where {B} = _type_family(typeof(state)) === _type_family(B)
 _type_family(T) = (parentmodule(T), nameof(T))
@@ -423,7 +442,9 @@ end
     Hlarge = constrain_space(hilbert_space(f, 1:70), [T(0), T(1), T(UInt128(1) << 69)])
     Hint = hilbert_space(f, 1:4, [FockNumber(6), FockNumber(1), FockNumber(2)])
     Hsparse = hilbert_space(f, 1:20, NumberConservation(1))
-    for H in (Hsector, Hconstrained, Hprod_sector, Hlarge, Hint, Hsparse, TransposedSpace(Hsector), add_tag(Hsector, :x), add_tag(Hconstrained, :x))
+    Hpair = tensor_product(Hsparse, hilbert_space(f, 21:40, NumberConservation(1)))
+    Hswapped = tensor_product(hilbert_space(f, 21:40, NumberConservation(1)), Hsparse)
+    for H in (Hsector, Hconstrained, Hprod_sector, Hlarge, Hint, Hsparse, Hpair, Hswapped, TransposedSpace(Hsector), add_tag(Hsector, :x), add_tag(Hconstrained, :x), add_tag(Hpair, :x))
         @test all(state_index(basisstate(i, H), H) == i for i in 1:dim(H))
     end
     @test state_index(statetype(Hsector)(0), Hsector) == 0
@@ -432,6 +453,8 @@ end
     @test state_index(T(2), Hlarge) == 0
     @test state_index(FockNumber(3), Hint) == 0
     @test state_index(statetype(Hsparse)(3), Hsparse) == 0
+    @test state_index(statetype(Hpair)(3), Hpair) == 0
+    @test state_index(statetype(Hpair)(1 | 1 << 20 | 1 << 40), Hpair) == 0
     @test allequal(typeof(sector(n, hilbert_space(f, 1:12, NumberConservation()))) for n in 0:12)
     @test state_index(statetype(hilbert_space(f, 1:4))(1), Hint) == 2
     @test_throws MethodError state_index(BosonicState(0), Hsector)
