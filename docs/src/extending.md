@@ -76,15 +76,14 @@ The simplest custom space is a [`GenericHilbertSpace`](@ref)`(label, states)`, w
 any type of state. Its optional third argument `state_index` can be a function that computes
 the index of a state, which avoids the default dictionary lookup. A new space type subtypes
 [`AbstractAtomicHilbertSpace`](@ref) or [`AbstractGroupedHilbertSpace`](@ref), whose docstrings list
-the methods it implements.
+the methods it implements. Operators on a product space act on each group's digit
+`state_index(state, group) - 1`, so a cheap `basisstate` and `state_index` make them fast; `basisstate` checks
+bounds in a `@boundscheck` block, which the package skips for the digits of basis states.
 
 - [`AbstractBasisState`](@ref) is the supertype of basis-state types. Subtyping it lets strings
   name states, and lets constrained spaces return index `0` for states of other types.
 - [`interpret_state`](@ref)`(input, ::Type{MyState})` parses labels such as strings into states,
   for [`Kets`](@ref), `basisstate` and `state_index`.
-- [`internal_rep`](@ref)`(state, space, Int)` and [`physical_rep`](@ref)`(n, ::Type{MyState})` convert
-  states to integers and back. When all groups of a product space have them, operators on the
-  product space act on integers.
 - [`has_arithmetic_state_index`](@ref)`(H)` returns `true` for a space type whose
   [`state_index`](@ref) is computed from the state alone. Constrained spaces over such a
   space then find states with a table instead of a dictionary. The table relies on
