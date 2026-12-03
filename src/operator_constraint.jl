@@ -111,7 +111,8 @@ supply_missing_constraint_info(c::OperatorConstraint, space, spaces) = ismissing
 map_spaces(f, c::OperatorConstraint) = OperatorConstraint(c.op, c.rule, _map_spaces(f, c.spaces), c.terms, c.allowed)
 # Without spaces, the operator is split over the atoms of the constrained space, so any split fits.
 branch_spaces(c::OperatorConstraint) = coalesce(c.spaces, ())
-supports_branch_pruning(c::OperatorConstraint) = !ismissing(ismissing(c.spaces) ? c.rule.allowed : c.allowed)
+# A constant operator has no terms to prune by, so its states are filtered.
+supports_branch_pruning(c::OperatorConstraint) = !ismissing(ismissing(c.spaces) ? c.rule.allowed : c.allowed) && !isempty(first(_operator_terms(c.op)))
 function quantity_function(c::OperatorConstraint, space::AbstractHilbertSpace)
     spaces = Tuple(c.spaces)
     return _quantity_function(c.terms, state_mapper(space, spaces), spaces)
@@ -486,6 +487,13 @@ end
     @test dim(hilbert_space(f, 1:2, f[1]'f[1] => 1.0)) == 2
     @test_throws "1//2" hilbert_space(f, 1:20, sum(i^4 * f[i]'f[i] for i in 1:20) => [0.5])
     @test_throws "ParityConservation" hilbert_space(f, 1:13, prod(1 - 2f[i]'f[i] for i in 1:13) => 1)
+end
+
+@testitem "A constant operator keeps all states or none" begin
+    @fermions f
+    one = f[1]'f[1] - f[1]'f[1] + 1
+    @test dim(hilbert_space(f, 1:2, one => 2)) == 0
+    @test dim(hilbert_space(f, 1:2, one => 1)) == 4
 end
 
 @testitem "Operator constraints with large denominators are exact" begin
