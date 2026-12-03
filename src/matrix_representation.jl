@@ -135,9 +135,9 @@ function _skip_outside(outind, projection)
 end
 # On a transposed group, `newstate` holds the transposed action: an output outside the space is an element
 # ⟨state|op|t⟩ with t outside the space, which is not part of the matrix. Only the other groups can leave the space.
+# On the transpose of `Axes(Hout, Hin)`, all groups are transposed and `state` lies outside the output space.
 _skip_outside(outind, projection, newstate, state, space) =
-    _skip_outside(outind, projection || iszero(outind) && _transposed_entry(newstate, state, space))
-_transposed_entry(newstate, state, space) = isbasisstate(_keep_transposed_parts(newstate, state, space), space)
+    _skip_outside(outind, projection || iszero(outind) && (_istransposed(space) || isbasisstate(_keep_transposed_parts(newstate, state, space), space)))
 
 function operator_indices_and_amplitudes_generic!(accumulator, op, space, precomp; projection)
     Hin, Hout = _input_space(space), _output_space(space)
@@ -145,7 +145,7 @@ function operator_indices_and_amplitudes_generic!(accumulator, op, space, precom
         newstate, amp = _apply_local_operators(op, state, Hin, precomp)
         if !iszero(amp)
             outind = state_index(newstate, Hout)
-            if !_skip_outside(outind, projection, newstate, state, space)
+            if !_skip_outside(outind, projection, newstate, state, Hout)
                 push_inds_amps!(accumulator, outind, inind, amp)
             end
         end
@@ -159,7 +159,7 @@ end
         newstate, amp = _apply_local_operators(op, state, Hin, precomp)
         if !iszero(amp)
             outind = !(space isa Axes) && newstate == state ? inind : state_index(newstate, Hout)
-            if !_skip_outside(outind, projection, newstate, state, space)
+            if !_skip_outside(outind, projection, newstate, state, Hout)
                 push_inds_amps!(accumulator, outind, inind - col_offset, amp)
             end
         end
@@ -491,7 +491,7 @@ function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::Kro
             return if !iszero(out)
                 push_inds_amps!(acc, out, j - col_offset, amp)
             elseif !projection
-                _skip_outside(out, projection, _code_state(code, Hout), _code_state(col_code, Hout), space)
+                _skip_outside(out, projection, _code_state(code, Hout), _code_state(col_code, Hout), Hout)
             end
         end
         _push_kron_entries!(emit, term.factors, cols, col_code, true)

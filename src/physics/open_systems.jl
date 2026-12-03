@@ -370,8 +370,6 @@ _keep_transposed_parts(newstate, state, H::AbstractSubspace) = _keep_transposed_
 _keep_transposed_parts(newstate::ProductState{B}, state::ProductState, H::ProductSpace) where {B} =
     ProductState{B}(map(_keep_transposed_parts, newstate.states, state.states, groups(H)))
 _keep_transposed_parts(newstate, state, H) = newstate
-# On the transpose of `Axes(Hout, Hin)`, an output outside the space is an element in a column outside `Hin`
-_transposed_entry(newstate, state, ax::Axes) = _istransposed(_output_space(ax)) || _transposed_entry(newstate, state, _output_space(ax))
 _istransposed(H) = false
 _istransposed(::TransposedSpace) = true
 _istransposed(H::AbstractSubspace) = _istransposed(parent(H))
