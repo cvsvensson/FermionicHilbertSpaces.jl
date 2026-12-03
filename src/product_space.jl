@@ -91,7 +91,7 @@ end
 # The dimensions of the groups, read from `cartinds` since the groups of a device copy have no `dim`.
 # `size(cartinds)` is not inferred past 32 factors.
 _group_dims(H::_ProductSpace) = tuplemap(length, _index_array(H.cartinds).indices)
-# The state with the mixed-radix code `code`, `state_index - 1`, in which the first group varies fastest.
+# The state with the code `code` (see `ProductCodes`)
 _product_basisstate(code, H::_ProductSpace) = ProductState(tuplemap((d, f) -> basisstate(d + 1, f), _code_digits(code, _group_dims(H)), H.factors))
 # The digits of `code` in the mixed radix `dims`, unrolled for any number of factors.
 @generated function _code_digits(code, dims::Tuple)
@@ -104,11 +104,13 @@ _product_basisstate(code, H::_ProductSpace) = ProductState(tuplemap((d, f) -> ba
     end
     return Expr(:block, Expr(:meta, :inline), body..., Expr(:tuple, map(digit, 1:n)...))
 end
-# The digit of `code` with place value `stride` and radix `d`. Divisions dominate the decoding, so powers of two are shifted and masked.
+# The digit of `code` with stride `stride` and radix `d`. Divisions dominate the decoding, so powers of two are shifted and masked.
 @inline function _split_digit(code, stride, d)
     return ispow2(stride) & ispow2(d) ? (code >> trailing_zeros(stride)) & (d - one(d)) : rem(div(code, stride), d)
 end
-# The states of the product space `parent` with the codes `codes`, decoded on access.
+# The states of the product space `parent` with the codes `codes`, decoded on access. The code of a state is the sum of
+# digit × stride over the groups, where the digit is `state_index - 1` of the group's state and the first group varies
+# fastest. A position is the 1-based index of a state in a space or subspace.
 struct ProductCodes{B, P, V} <: AbstractVector{B}
     parent::P
     codes::V

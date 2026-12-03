@@ -1,21 +1,20 @@
 struct ConstrainedSpace{B,H,S,I} <: AbstractSubspace{B,H}
     parent::H
-    states::S
+    states::S # the codes of the states when the parent is a product space with codes; `subspace_states` decodes them
     index::I
     ConstrainedSpace{B,H,S,I}(parent, states, index) where {B,H,S,I} = new{B,H,S,I}(parent, states, index)
 end
 
 function ConstrainedSpace(space, states; constraint = NoConstraint())
     parent, members = unnest(space, states)
-    stored = pack_states(parent, _stored_states(members))
+    stored = _encoded(parent, _stored_states(members))
     return ConstrainedSpace(parent, stored, build_subspace_index(constraint, parent, _decoded(parent, stored)))
 end
 ConstrainedSpace(space::H, states::S, index) where {H, S} = ConstrainedSpace{eltype(_decoded(space, states)), H, S, typeof(index)}(space, states, index)
 ConstrainedSpace(::AbstractSubspace, states, index) = throw(nested_subspace_error())
 
-# A subspace of a product space with `Int` codes stores the codes of its states, and decodes them on access.
-pack_states(parent, states) = states
-function pack_states(parent::ProductSpace, states)
+_encoded(parent, states) = states
+function _encoded(parent::ProductSpace, states)
     states isa ProductCodes && states.parent == parent && return states.codes
     (!_has_codes(parent) || !all(s -> s isa statetype(parent), states)) && return states
     codes = Int[state_index(s, parent) - 1 for s in states]

@@ -353,8 +353,8 @@ code_coordinates(space::ProductSpace) = CodeCoordinates(0:(dim(space) - 1), noth
 code_coordinates(space::AbstractSubspace) = _code_coordinates(subspace_states(space), subspace_index(space))
 _code_coordinates(states, index) = nothing
 _code_coordinates(states::ProductCodes, index::RootKeyedIndex) = CodeCoordinates(states.codes, index)
-_position(::CodeCoordinates{<:Any, Nothing}, key) = key + 1
-_position(coords::CodeCoordinates, key) = _key_position(coords.index, key + 1)
+_position(::CodeCoordinates{<:Any, Nothing}, code) = code + 1
+_position(coords::CodeCoordinates, code) = _key_position(coords.index, code + 1)
 # The terms of `op` on the groups of `space`, as `KronTerm`s with factors of element type `T` acting on the codes of its
 # states (see `code_coordinates`), with their diagonals merged as in `_split_diagonals`.
 # Terms are summed on the range of groups from their first to their last group, or on their own groups when the matrix on
@@ -374,35 +374,35 @@ function _grouped_terms(op::NCAdd, bases, space, ::Type{T}; projection = false, 
     terms = filter(p -> all(tabulated, p.inds), terms)
     # The factors of the KronTerms are sparse, so the local matrices are built sparse whatever the output format
     local_repr = EagerSparseRepr{T}()
-    support_dim(s) = prod(n -> big(dim(spaces[n])), s)
+    support_dim(support) = prod(n -> big(dim(spaces[n])), support)
     # On consecutive codes, `_kron_mul!` and the counting fold of `_foldl_columns` read the local state of each factor
     # with a stride, so a sum on groups that are not consecutive needs listed codes.
-    summable(s) = support_dim(s) <= MAX_SUM_DIM && (_contiguous(s) || !(coords.codes isa AbstractUnitRange))
-    by_key = Dict{Vector{Int}, Vector{Any}}()
+    summable(support) = support_dim(support) <= MAX_SUM_DIM && (_contiguous(support) || !(coords.codes isa AbstractUnitRange))
+    by_support = Dict{Vector{Int}, Vector{Any}}()
     for prodop in terms
-        hull = collect(first(prodop.inds):last(prodop.inds))
-        push!(get!(() -> [], by_key, support_dim(hull) <= MAX_SUM_DIM ? hull : prodop.inds), prodop)
+        range = collect(first(prodop.inds):last(prodop.inds))
+        push!(get!(() -> [], by_support, support_dim(range) <= MAX_SUM_DIM ? range : prodop.inds), prodop)
     end
-    for s in sort!(collect(keys(by_key)); by = support_dim)
-        targets = [t for t in keys(by_key) if t != s && s ⊆ t && summable(t)]
-        isempty(targets) || append!(by_key[argmin(support_dim, targets)], pop!(by_key, s))
+    for support in sort!(collect(keys(by_support)); by = support_dim)
+        targets = [t for t in keys(by_support) if t != support && support ⊆ t && summable(t)]
+        isempty(targets) || append!(by_support[argmin(support_dim, targets)], pop!(by_support, support))
     end
-    sums = [KronTerm(((convert(SparseMatrixCSC, _sum_matrices([_span_matrix(p, s, spaces, local_repr; projection, kwargs...) for p in ps], local_repr; tree_split)), _sum_layout(spaces, s)),)) for (s, ps) in by_key if summable(s)]
-    rest = Any[p for (s, ps) in by_key if !summable(s) for p in ps]
+    sums = [KronTerm(((convert(SparseMatrixCSC, _sum_matrices([_support_matrix(p, support, spaces, local_repr; projection, kwargs...) for p in ps], local_repr; tree_split)), _sum_layout(spaces, support)),)) for (support, ps) in by_support if summable(support)]
+    rest = Any[p for (support, ps) in by_support if !summable(support) for p in ps]
     return _split_diagonals([sums; _kron_terms(rest, spaces, local_repr; projection, kwargs...); symbolic], diagonal_dim)
 end
 _product_terms(op::NCAdd, bases, space, repr::Union{EagerDenseRepr, EagerSparseRepr}; kwargs...) =
     _grouped_terms(op, bases, space, _repr_eltype(Missing, repr); diagonal_dim = dim(_input_space(space)), kwargs...)
-_contiguous(s) = last(s) - first(s) + 1 == length(s)
-# Where a sum on the sorted groups `s` finds its local state in a code
-_sum_layout(spaces, s) = _contiguous(s) ? _stride(spaces, first(s)) : code_layout(spaces, s)
-# The matrix of `prodop` on the sorted groups `span`
-function _span_matrix(prodop, span, spaces, repr; kwargs...)
-    matrices = map(span) do n
+_contiguous(support) = last(support) - first(support) + 1 == length(support)
+# Where a sum on the sorted groups `support` finds its local state in a code
+_sum_layout(spaces, support) = _contiguous(support) ? _stride(spaces, first(support)) : code_layout(spaces, support)
+# The matrix of `prodop` on the sorted groups `support`
+function _support_matrix(prodop, support, spaces, repr; kwargs...)
+    matrices = map(support) do n
         m = findfirst(==(n), prodop.inds)
         _term_matrix_representation(isnothing(m) ? missing : prodop.ops[m], spaces[n], repr, NoChunking(); kwargs...)
     end
-    return _kron_groups(matrices, map(n -> searchsortedfirst(span, n), prodop.inds), repr)
+    return _kron_groups(matrices, map(n -> searchsortedfirst(support, n), prodop.inds), repr)
 end
 _stride(spaces, n) = prod(m -> dim(spaces[m]), 1:(n - 1); init = 1)
 # The products `prodops` as `KronTerm`s with a factor per group. Products that differ only in their factor on the first
@@ -429,7 +429,7 @@ end
 # entries that several such terms share are mostly on the diagonal. A range grows while its dimension stays at most
 # `maxdim`, so neighbouring terms share one diagonal.
 function _split_diagonals(terms, maxdim)
-    sums = sort!([only(t.factors) for t in terms if _is_product_sum(t)]; by = last)
+    sums = sort!([only(t.factors) for t in terms if _is_consecutive_sum(t)]; by = last)
     isempty(sums) && return terms
     T = mapreduce(eltype ∘ first, promote_type, sums)
     diagonals = Tuple{Vector{T}, Int}[]
@@ -444,55 +444,55 @@ function _split_diagonals(terms, maxdim)
         end
         reshape(d, r ÷ s, size(A, 1), :) .+= transpose(Vector(diag(A)))
     end
-    rest = filter(!_is_product_sum, terms)
+    rest = filter(!_is_consecutive_sum, terms)
     return [[KronTerm(((A - Diagonal(diag(A)), r),)) for (A, r) in sums]; [KronTerm(((sparse(Diagonal(d)), s),)) for (d, s) in diagonals]; rest]
 end
 # The term kron(…, A_2, I, A_1, I) of a sum, with identities on the groups that no factor acts on. Each pair `(A, r)` in
-# the tuple `factors` is a square matrix on one group or a range of groups, and the product `r` of the dimensions of the
-# groups before them, or a `CodeLayout` for a matrix on groups that are not consecutive.
+# the tuple `factors` is a square matrix on one group or a range of groups, and the stride `r` of the first of them (the
+# product of the dimensions of the groups before it), or a `CodeLayout` for a matrix on groups that are not consecutive.
 struct KronTerm{F <: Tuple}
     factors::F
 end
-_is_product_sum(t) = t isa KronTerm{<:Tuple{Tuple{Any, Int}}}
+_is_consecutive_sum(t) = t isa KronTerm{<:Tuple{Tuple{Any, Int}}}
 mat_eltype(term::KronTerm) = eltype(first(first(term.factors)))
 precomputation_before_operator_application(::KronTerm, space::AbstractHilbertSpace) = code_coordinates(space)
 function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, space::AbstractHilbertSpace, coords, input_inds, col_offset; projection = false, _...)
-    column = @inline function (acc, j, key0, digits)
-        # An entry whose code is `key0` is in row `j`
-        emit = @inline function (key, amp)
-            out = key == key0 ? j : _position(coords, key)
+    column = @inline function (acc, j, col_code, cols)
+        # An entry whose code is `col_code` is in row `j`
+        emit = @inline function (code, amp)
+            out = code == col_code ? j : _position(coords, code)
             return if !iszero(out)
                 push_inds_amps!(acc, out, j - col_offset, amp)
             elseif !projection
-                _skip_outside(out, projection, _code_state(key, space), _code_state(key0, space), space)
+                _skip_outside(out, projection, _code_state(code, space), _code_state(col_code, space), space)
             end
         end
-        _push_kron_entries!(emit, term.factors, digits, key0, true)
+        _push_kron_entries!(emit, term.factors, cols, col_code, true)
         return acc
     end
     return _foldl_columns(column, accumulator, coords, term.factors, input_inds)
 end
 _nentries(term::KronTerm, coords::CodeCoordinates{<:AbstractUnitRange, Nothing}, incols) =
-    _foldl_columns((n, _, _, digits) -> n + prod(map(((A, _), c) -> length(nzrange(A, c + 1)), term.factors, digits)), 0, coords, term.factors, incols)
+    _foldl_columns((n, _, _, cols) -> n + prod(map(((A, _), c) -> length(nzrange(A, c + 1)), term.factors, cols)), 0, coords, term.factors, incols)
 _total_nentries(term::KronTerm, ::CodeCoordinates{<:AbstractUnitRange, Nothing}, N) = prod(map(((A, _),) -> nnz(A), term.factors)) * div(N, prod(map(((A, _),) -> size(A, 2), term.factors)))
 # An upper bound on a subspace, where the columns hold different numbers of entries
 _total_nentries(term::KronTerm, coords, N) = N * prod(map(((A, _),) -> maximum(diff(SparseArrays.getcolptr(A)); init = 0), term.factors))
 
-# `acc = f(acc, j, key, digits)` for the columns `j` in `incols`, with codes `key`, where column `j` of the term draws on
-# column `digits[k] + 1` of factor k.
+# `acc = f(acc, j, code, cols)` for the columns `j` in `incols`, with codes `code`, where column `j` of the term
+# draws on the 0-based local column `cols[k]` of factor k.
 function _foldl_columns(f, acc, coords::CodeCoordinates, factors, incols)
     for j in incols
-        key = coords.codes[j]
-        acc = f(acc, j, key, map(((A, layout),) -> _local_column(layout, size(A, 2), key), factors))
+        code = coords.codes[j]
+        acc = f(acc, j, code, map(((A, layout),) -> _local_column(layout, size(A, 2), code), factors))
     end
     return acc
 end
-# On consecutive codes the digits are counted up instead of divided out of the codes, as divisions dominate the loop.
+# On consecutive codes the local columns are counted up instead of divided out of the codes, as divisions dominate.
 function _foldl_columns(f, acc, coords::CodeCoordinates{<:AbstractUnitRange}, factors, incols)
-    key0 = first(coords.codes) + first(incols) - 1
-    counters = map(((A, r),) -> (rem(key0, r), rem(div(key0, r), size(A, 2))), factors)
+    first_code = first(coords.codes) + first(incols) - 1
+    counters = map(((A, r),) -> (rem(first_code, r), rem(div(first_code, r), size(A, 2))), factors)
     for j in incols
-        acc = f(acc, j, key0 + j - first(incols), map(last, counters))
+        acc = f(acc, j, first_code + j - first(incols), map(last, counters))
         counters = map(factors, counters) do (A, r), (q, c)
             q + 1 < r && return (q + 1, c)
             return (0, c + 1 == size(A, 2) ? 0 : c + 1)
@@ -500,21 +500,21 @@ function _foldl_columns(f, acc, coords::CodeCoordinates{<:AbstractUnitRange}, fa
     end
     return acc
 end
-# Calls `emit(key, amp)` for the entries of the column of a term whose factors draw on their columns `digits .+ 1`,
-# starting from the code `key` and amplitude `amp`.
-@inline _push_kron_entries!(emit, ::Tuple{}, ::Tuple{}, key, amp) = (emit(key, amp); nothing)
-@inline function _push_kron_entries!(emit, factors, digits, key, amp)
-    (A, layout), c = first(factors), first(digits)
+# Calls `emit(code, amp)` for the entries of the column of a term whose factors draw on their 0-based local columns
+# `cols`, starting from the code `code` and amplitude `amp`.
+@inline _push_kron_entries!(emit, ::Tuple{}, ::Tuple{}, code, amp) = (emit(code, amp); nothing)
+@inline function _push_kron_entries!(emit, factors, cols, code, amp)
+    (A, layout), c = first(factors), first(cols)
     rows, vals = rowvals(A), nonzeros(A)
     for p in nzrange(A, c + 1)
-        _push_kron_entries!(emit, Base.tail(factors), Base.tail(digits), key + _key_shift(layout, rows[p], c), amp * vals[p])
+        _push_kron_entries!(emit, Base.tail(factors), Base.tail(cols), code + _code_shift(layout, rows[p], c), amp * vals[p])
     end
     return nothing
 end
-_code_state(key, space::AbstractSubspace) = _product_basisstate(key, parent(space))
-# The change of the code when a factor maps its local column `c + 1` to `row`
-_key_shift(r::Integer, row, c) = (row - 1 - c) * r
-_key_shift(layout, row, c) = layout.offsets[row] - layout.offsets[c + 1]
+_code_state(code, space::AbstractSubspace) = _product_basisstate(code, parent(space))
+# The change of the code when a factor maps its 0-based local column `c` to its row `row`
+_code_shift(stride::Integer, row, c) = (row - 1 - c) * stride
+_code_shift(layout, row, c) = layout.offsets[row] - layout.offsets[c + 1]
 
 # Where a factor on the groups `support` of a product space finds its local state in a code: the local column is the
 # sum of the digits of the runs of consecutive groups, `(stride, radix, local stride)` each, and `offsets[i]` is the
@@ -537,11 +537,11 @@ function code_layout(spaces, support)
     end
     return CodeLayout(runs, [sum(((s, d, l),) -> rem(div(i, l), d) * s, runs) for i in 0:(localstride - 1)])
 end
-@inline _local_column(r::Integer, d, key) = _split_digit(key, r, d)
-@inline function _local_column(layout::CodeLayout, _, key)
+@inline _local_column(stride::Integer, d, code) = _split_digit(code, stride, d)
+@inline function _local_column(layout::CodeLayout, _, code)
     c = 0
     for (s, d, l) in layout.runs
-        c += _split_digit(key, s, d) * l
+        c += _split_digit(code, s, d) * l
     end
     return c
 end

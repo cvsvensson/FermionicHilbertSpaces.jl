@@ -64,13 +64,13 @@ function generate_states(spaces, constraint, full_space::AbstractHilbertSpace{B}
     end
     return generate_states(spaces, constraint, B; process_result, valid_final_state, partial_processor)
 end
-# The place value of each of `spaces` in the codes of `full_space` (see `ProductCodes`), if each is a group of it.
+# The stride of each of `spaces` in the codes of `full_space` (see `ProductCodes`), if each is a group of it.
 code_strides(full_space, spaces) = nothing
 function code_strides(full_space::ProductSpace, spaces)
     _has_codes(full_space) || return nothing
-    positions = map(space -> findfirst(==(space), groups(full_space)), spaces)
-    any(isnothing, positions) && return nothing
-    return [_stride(groups(full_space), n) for n in positions]
+    ns = map(space -> findfirst(==(space), groups(full_space)), spaces)
+    any(isnothing, ns) && return nothing
+    return [_stride(groups(full_space), n) for n in ns]
 end
 default_process_result(state, spaces) = copy(state)
 function generate_states(spaces, constraint, ::Type{B} = Any; partial_processor = nothing, process_result = default_process_result, valid_final_state = state -> true) where {B}
@@ -80,7 +80,7 @@ function generate_states(spaces, constraint, ::Type{B} = Any; partial_processor 
     return results
 end
 # Calls `emit(partial, code)` for each accepted state, where `code` sums `(i - 1) * strides[depth]` over the positions
-# `i` of its substates.
+# `i` of its substates in their spaces.
 function generate!(emit, spaces, constraint, partial_processor, strides)
     partial = Vector{Union{statetype.(spaces)...}}(undef, length(spaces))
     backtrack!(emit, partial, spaces, 1, branch_constraint(constraint, spaces), partial_processor, strides, 0)

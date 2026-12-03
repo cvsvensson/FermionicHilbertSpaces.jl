@@ -12,7 +12,7 @@ using FermionicHilbertSpaces: AbstractHilbertSpace, AbstractSubspace, Axes, Cons
     DeviceProductSpace, FermionicSpace, NoScalarIndexingAlg, Op, ProductOperator, ProductSpace,
     RootKeyedIndex, _SpaceMapping,
     SpinSpace, TruncatedBosonicHilbertSpace, TupleConcretizer, __concretize,
-    chunked_operator_indices_and_amplitudes_generic!, dim, pack_states, mat_eltype, nbr_of_modes, precomputation_before_operator_application,
+    chunked_operator_indices_and_amplitudes_generic!, dim, _encoded, mat_eltype, nbr_of_modes, precomputation_before_operator_application,
     state_index, subspace_index, subspace_states, tensor_product
 
 const GPUSparseMatrix = Union{AbstractGPUSparseMatrixCSC, AbstractGPUSparseMatrixCSR}
@@ -95,7 +95,7 @@ function Adapt.adapt_structure(to::DeviceAdaptor, H::ProductSpace{B}) where {B}
 end
 # The states are stored as on the CPU, as codes for a product space.
 Adapt.adapt_structure(to::DeviceAdaptor, H::AbstractSubspace) =
-    ConstrainedSpace(adapt(to, parent(H)), adapt(to, pack_states(parent(H), subspace_states(H))), adapt(to, _sorted_index(subspace_index(H))))
+    ConstrainedSpace(adapt(to, parent(H)), adapt(to, _encoded(parent(H), subspace_states(H))), adapt(to, _sorted_index(subspace_index(H))))
 # Limited to device copies, whose arrays the backend's own adaptor must reach
 Adapt.adapt_structure(to, H::ConstrainedSpace{<:Any, <:Any, <:AbstractGPUArray}) =
     ConstrainedSpace(H.parent, adapt(to, H.states), adapt(to, H.index))
