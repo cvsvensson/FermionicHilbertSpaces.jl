@@ -93,16 +93,17 @@ end
 _transposed_space(H) = TransposedSpace(H)
 _transposed_space(ax::Axes) = Axes(map(TransposedSpace, reverse(ax.spaces)))
 # On the transposed space, operators act transposed with the same precomputation, except for the
-# spaces of a `ProductOperator` and the matrices and coordinates of a `KronTerm`.
+# spaces of a `ProductOperator` and the matrices and precomputation of a `KronTerm`.
 _transposed(op) = op
 _transposed(op::ProductOperator{C}) where {C} = ProductOperator{C}(op.ops, map(TransposedSpace, op.spaces), op.inds)
 _transposed(term::KronTerm) = KronTerm(map(((A, r),) -> (_transposed_matrix(A), r), term.factors))
 # Symmetric factors, such as the diagonal term of a product space, are shared instead of copied.
 _transposed_matrix(A) = issymmetric(A) ? A : copy(transpose(A))
 _transposed_precomp(L::LazyOperator, space) = L.precomp
-_transposed_precomp(L::LazyOperator{<:NCAdd}, space) = [_transposed_term(term, precomp, space) for (term, precomp) in L.precomp]
-_transposed_term(term, precomp, space) = (_transposed(term), precomp)
-_transposed_term(term::KronTerm, _, space) = (_transposed(term), code_coordinates(space))
+function _transposed_precomp(L::LazyOperator{<:NCAdd}, space)
+    kron = _kron_precomputation(map(first, L.precomp), space)
+    return [(_transposed(term), term isa KronTerm ? kron : precomp) for (term, precomp) in L.precomp]
+end
 const LazyFunctionOperator = SciMLOperators.FunctionOperator{<:Any, <:Any, <:Any, <:Any, <:LazyOperator}
 # SciMLOperators' fallbacks for these build the full matrix, so they are rewrapped lazily.
 # The input of the transpose is shaped like the output of the operator.
