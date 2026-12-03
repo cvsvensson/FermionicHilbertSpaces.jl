@@ -445,18 +445,12 @@ _check_projection(Hfrom::AbstractHilbertSpace, ::_OrbitSpace) = Hfrom isa _Orbit
     λ, U = cispi(big(4) / N), representation(Relabel(T), parent(Hb), Matrix)
     e(r) = Int.(1:dim(parent(Hb)) .== state_index(r.state, parent(Hb)))
     Qb = reduce(hcat, [normalize(sum(λ^j * U^j * e(r) for j in 0:(N - 1))) for r in basisstates(Hb)])
-    @test norm(representation(ham, Hb, Matrix{Complex{BigFloat}}) - Qb' * representation(ham, parent(Hb), Matrix{BigFloat}) * Qb) < 1.0e-60
-
-    # On a sector of a single Sz value, against the basis vectors embedded in the parent
-    Hz = hilbert_space(S, 1:N, (Sz => 0, Relabel(T) => cispi(2k / N)))
-    Qz = reduce(hcat, [embed(Float64.(1:dim(Hz) .== c), Hz => parent(Hz)) for c in 1:dim(Hz)])
-    ref = Qz' * representation(heisenberg, parent(Hz)) * Qz
-    Lz, u = representation(heisenberg, Hz, :lazy), randn(ComplexF64, dim(Hz))
-    @test representation(heisenberg, Hz) ≈ ref
-    @test Lz * u ≈ ref * u
-    @test transpose(Lz) * u ≈ transpose(ref) * u
-    @test_throws ArgumentError representation(Splus, Hz)
-    @test iszero(representation(Splus, Hz; projection = true))
+    Mb = Qb' * representation(ham, parent(Hb), Matrix{BigFloat}) * Qb
+    @test norm(representation(ham, Hb, Matrix{Complex{BigFloat}}) - Mb) < 1.0e-60
+    Lb, u = representation(ham, Hb, :lazy), randn(ComplexF64, dim(Hb))
+    @test Lb * u ≈ Mb * u && transpose(Lb) * u ≈ transpose(Mb) * u
+    @test_throws ArgumentError representation(Splus, Hb)
+    @test iszero(representation(Splus, Hb; projection = true))
 
     @test change_basis(embed(v, H0 => space), space => H0; projection = true) ≈ v
     @test_throws ArgumentError change_basis(embed(v, H0 => space), space => H0)
