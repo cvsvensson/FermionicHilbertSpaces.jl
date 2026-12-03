@@ -668,7 +668,7 @@ end
 
 
 function _matrix_representation_single_space(op::NCAdd, space, repr, chunking; kwargs...)
-    _terms_matrix(_repr_eltype(mat_eltype(op), repr), _with_identity(NCterms(op), op.coeff, space)..., space, repr, chunking; kwargs...)
+    return _terms_matrix(_repr_eltype(mat_eltype(op), repr), _with_identity(NCterms(op), op.coeff, space)..., space, repr, chunking; kwargs...)
 end
 
 # The matrix of `sum(terms) + coeff * I` with element type `T`. A new format defines a method of this and of

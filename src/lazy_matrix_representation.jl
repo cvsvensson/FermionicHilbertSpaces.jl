@@ -30,7 +30,8 @@ function Base.show(io::IO, L::LazyOperator)
     show(IOContext(io, :compact => true), L.space)
 end
 
-function LazyOperator(_op, space::S, chunking::C=NoChunking(); projection=false, conjugate=false, ishermitian = !(space isa Axes) && _ishermitian(_op), T=mat_eltype(_op), concretizer=NoConcretizer()
+function LazyOperator(
+        _op, space::S, chunking::C = NoChunking(); projection = false, conjugate = false, ishermitian = !(space isa Axes) && _ishermitian(_op), T = mat_eltype(_op), concretizer = NoConcretizer()
 ) where {S,C<:AbstractChunkingStrategy}
     op = __concretize(_op, concretizer)
     precomp = lazy_precomputation(op, space; projection)
