@@ -6,7 +6,7 @@ using NonCommutativeProducts: NCAdd
 import SciMLOperators: cache_operator
 
 import OhMyThreads: Schedulers.chunking_args, Consecutive
-import FermionicHilbertSpaces: EagerDenseRepr, EagerSparseRepr, TermChunking, StateChunking, _terms_matrix, _precomputed_terms, _blocked_sparse_matrix, _narrowed, matrix_accumulator, add_identity!!, chunked_operator_indices_and_amplitudes_generic!, LazyOperator, lazy_mul!, _apply_single_term!, _add_scalar!, dim, _lazy_output_prototype, cache_operator!, _lazy_terms
+import FermionicHilbertSpaces: EagerDenseRepr, EagerSparseRepr, TermChunking, StateChunking, _terms_matrix, _precomputed_terms, _blocked_sparse_matrix, _narrowed, matrix_accumulator, add_identity!!, chunked_operator_indices_and_amplitudes_generic!, LazyOperator, lazy_mul!, _apply_single_term!, _add_scalar!, dim, _lazy_output_prototype, cache_operator!, _lazy_terms, _input_space, _matrix_size
 
 function _reduce_add!(y, partials)
     isempty(partials) && return y
@@ -24,7 +24,7 @@ function _state_chunk_data(space, chunking::ThreadedChunking)
     scheduler = chunking.scheduler
     scheduler isa Scheduler || throw(ArgumentError("The chunking scheduler must be an OhMyThreads `Scheduler`, got a `$(typeof(scheduler))`."))
     n = get_nchunks(scheduler)
-    basis_chunks = collect(chunks(1:dim(space); n, split=Consecutive()))
+    basis_chunks = collect(chunks(1:dim(_input_space(space)); n, split = Consecutive()))
     return isempty(basis_chunks) ? [1:0] : basis_chunks
 end
 
@@ -43,9 +43,9 @@ function get_nchunks(scheduler)
 end
 
 cache_operator(L::LazyOperator, input::AbstractVecOrMat) = cache_operator!(L, input)
-function cache_operator!(L::LazyOperator, input::AbstractVecOrMat)
-    _cache_matches(L, L.cache, input) && return L
-    y = _lazy_output_prototype(L, input)
+cache_operator!(L::LazyOperator, input::AbstractVecOrMat) = _cache_buffers!(L, _lazy_output_prototype(L, input))
+function _cache_buffers!(L::LazyOperator, y)
+    _cache_matches(L.cache, y) && return L
     nbuffers = Threads.nthreads()
     chnl = Channel{typeof(y)}(nbuffers)
     foreach(_ -> put!(chnl, similar(y)), 1:nbuffers)
@@ -53,12 +53,12 @@ function cache_operator!(L::LazyOperator, input::AbstractVecOrMat)
     return L
 end
 
-function _cache_matches(L, cache, input::AbstractVecOrMat)
+function _cache_matches(cache, y)
     cache isa Channel || return false
     isready(cache) || return false
     buf = fetch(cache)  # peek without taking
-    promote_type(eltype(buf), eltype(input)) == eltype(buf) || return false
-    return size(buf) == (size(L, 1), size(input)[2:end]...)
+    promote_type(eltype(buf), eltype(y)) == eltype(buf) || return false
+    return size(buf) == size(y)
 end
 
 function lazy_mul!(y::AbstractVecOrMat{T}, L::LazyOperator{<:NCAdd,<:Any,<:Any,<:TermChunking}, x::AbstractVecOrMat, α, β) where T
@@ -67,7 +67,7 @@ function lazy_mul!(y::AbstractVecOrMat{T}, L::LazyOperator{<:NCAdd,<:Any,<:Any,<
     else
         rmul!(y, β)
     end
-    cache_operator!(L, y)
+    _cache_buffers!(L, y)
     _apply_term_chunks!(y, x, L, α, L.cache)
     return _add_scalar!(y, L, x, α)
 end
@@ -95,7 +95,7 @@ function lazy_mul!(y::AbstractVecOrMat{T}, L::LazyOperator{<:Any, <:Any, <:Any, 
     else
         rmul!(y, β)
     end
-    cache_operator!(L, y)
+    _cache_buffers!(L, y)
     _apply_terms!(y, x, L.space, _lazy_terms(L), α, L.conjugate, L.projection, L.chunking, L.cache)
     return _add_scalar!(y, L, x, α)
 end
@@ -130,7 +130,7 @@ end
 # Each task writes the columns of its chunk of the shared matrix.
 function _terms_matrix(::Type{T}, terms, coeff, space, repr::EagerDenseRepr, chunking::ThreadedChunking; kwargs...) where T
     precomps = _precomputed_terms(terms, space)
-    m = matrix_accumulator(T, length(precomps), (dim(space), dim(space)), repr)
+    m = matrix_accumulator(T, length(precomps), _matrix_size(space), repr)
     tforeach(_state_chunk_data(space, chunking); scheduler=chunking.scheduler) do cols
         for (term, precomp) in precomps
             chunked_operator_indices_and_amplitudes_generic!(m, term, space, precomp, cols, 0; kwargs...)

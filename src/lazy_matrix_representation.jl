@@ -30,7 +30,8 @@ function Base.show(io::IO, L::LazyOperator)
     show(IOContext(io, :compact => true), L.space)
 end
 
-function LazyOperator(_op, space::S, chunking::C=NoChunking(); projection=false, conjugate=false, ishermitian=_ishermitian(_op), T=mat_eltype(_op), concretizer=NoConcretizer()
+function LazyOperator(
+        _op, space::S, chunking::C = NoChunking(); projection = false, conjugate = false, ishermitian = !(space isa Axes) && _ishermitian(_op), T = mat_eltype(_op), concretizer = NoConcretizer()
 ) where {S,C<:AbstractChunkingStrategy}
     op = __concretize(_op, concretizer)
     precomp = lazy_precomputation(op, space; projection)
@@ -44,13 +45,14 @@ end
 
 # Data that `lazy_mul!` needs to apply `op` on `space`, computed once when the `LazyOperator`
 # is constructed. For an `NCAdd` it is a vector of `(term, precomp)` tuples for the terms of
-# `op` without its scalar.
+# `op` without its scalar, which is a term only between two spaces (see `_with_identity`).
 lazy_precomputation(op, space; _...) = precomputation_before_operator_application(op, space)
 function lazy_precomputation(op::NCAdd, space; projection)
-    bases = group_ids(space)
+    bases = group_ids(_input_space(space))
     terms = length(bases) == 1 ? NCterms(op) : _grouped_terms(op, bases, space, Missing; projection)
-    return _precomputed_terms(terms, space)
+    return _precomputed_terms(first(_with_identity(terms, op.coeff, space)), space)
 end
+_lazy_coeff(L) = L.space isa Axes ? zero(L.op.coeff) : L.op.coeff
 
 function _lazy_output_prototype(L::LazyOperator, input::AbstractVector)
     size(L, 2) == length(input) || throw(DimensionMismatch("The input must have length $(size(L, 2)), got $(length(input))"))
@@ -66,8 +68,8 @@ end
 
 
 # The default cache, `similar(input, T, dims)`, fails for lengths that do not fit in an `Int`.
-function scimloperator(L::LazyOperator, input=Vector{eltype(L)}(undef, dim(L.space)), output=input; kwargs...)
-    SciMLOperators.FunctionOperator(L, input, output; ishermitian=ishermitian(L), op_adjoint=adjoint(L), isconstant=true, T=eltype(L), islinear=true, batch=true, cache=(similar(input), similar(output)), kwargs...)
+function scimloperator(L::LazyOperator, input = Vector{eltype(L)}(undef, size(L, 2)), output = size(L, 1) == size(L, 2) ? input : _lazy_output_prototype(L, input); kwargs...)
+    return SciMLOperators.FunctionOperator(L, input, output; ishermitian = ishermitian(L), op_adjoint = adjoint(L), isconstant = true, T = eltype(L), islinear = true, batch = true, cache = (similar(input, eltype(output)), similar(output)), kwargs...)
 end
 
 (L::LazyOperator)(w, v, u, p, t, α, β) = mul!(w, L, v, α, β)
@@ -79,29 +81,36 @@ function _ishermitian(x::ProductOperator)
     _ishermitian(prod(x.ops))
 end
 
-Base.size(L::LazyOperator) = (d = dim(L.space); (d, d))
+Base.size(L::LazyOperator) = _matrix_size(L.space)
 Base.size(L::LazyOperator, i::Int) = size(L)[i]
 Base.eltype(::LazyOperator{O,S,T,C,P}) where {O,S,T,C,P} = T
 Base.conj(L::LazyOperator) = LazyOperator(L.op, L.space, L.chunking, L.precomp; projection = L.projection, conjugate = !L.conjugate, ishermitian = L.ishermitian, T = eltype(L))
 Base.adjoint(L::LazyOperator) = conj(transpose(L))
 function Base.transpose(L::LazyOperator)
-    return LazyOperator(_transposed(L.op), TransposedSpace(L.space), L.chunking, _transposed_precomp(L); projection = L.projection, conjugate = L.conjugate, ishermitian = L.ishermitian, T = eltype(L))
+    space = _transposed_space(L.space)
+    return LazyOperator(_transposed(L.op), space, L.chunking, _transposed_precomp(L, space); projection = L.projection, conjugate = L.conjugate, ishermitian = L.ishermitian, T = eltype(L))
 end
+_transposed_space(H) = TransposedSpace(H)
+_transposed_space(ax::Axes) = Axes(map(TransposedSpace, reverse(ax.spaces)))
 # On the transposed space, operators act transposed with the same precomputation, except for the
-# spaces of a `ProductOperator` and the matrices of a `KronTerm`.
+# spaces of a `ProductOperator` and the matrices and precomputation of a `KronTerm`.
 _transposed(op) = op
 _transposed(op::ProductOperator{C}) where {C} = ProductOperator{C}(op.ops, map(TransposedSpace, op.spaces), op.inds)
 _transposed(term::KronTerm) = KronTerm(map(((A, r),) -> (_transposed_matrix(A), r), term.factors))
 # Symmetric factors, such as the diagonal term of a product space, are shared instead of copied.
 _transposed_matrix(A) = issymmetric(A) ? A : copy(transpose(A))
-_transposed_precomp(L::LazyOperator) = L.precomp
-_transposed_precomp(L::LazyOperator{<:NCAdd}) = [(_transposed(term), precomp) for (term, precomp) in L.precomp]
+_transposed_precomp(L::LazyOperator, space) = L.precomp
+function _transposed_precomp(L::LazyOperator{<:NCAdd}, space)
+    kron = _kron_precomputation(map(first, L.precomp), space)
+    return [(_transposed(term), term isa KronTerm ? kron : precomp) for (term, precomp) in L.precomp]
+end
 const LazyFunctionOperator = SciMLOperators.FunctionOperator{<:Any, <:Any, <:Any, <:Any, <:LazyOperator}
 # SciMLOperators' fallbacks for these build the full matrix, so they are rewrapped lazily.
-for f in (:transpose, :conj)
+# The input of the transpose is shaped like the output of the operator.
+for (f, input) in ((:transpose, :last), (:conj, :first))
     @eval function Base.$f(L::LazyFunctionOperator)
         isnothing(L.cache) && return scimloperator($f(L.op))
-        return scimloperator($f(L.op), first(L.cache))
+        return scimloperator($f(L.op), $input(L.cache))
     end
 end
 SparseArrays.sparse(L::LazyFunctionOperator) = sparse(L.op)
@@ -112,7 +121,7 @@ function _eager_matrix_representation(L::LazyOperator{<:Union{NCMul,ProductOpera
 end
 
 function _eager_matrix_representation(L::LazyOperator{<:NCAdd})
-    return _terms_matrix(eltype(L), map(first, L.precomp), L.op.coeff, L.space, EagerSparseRepr(), L.chunking; projection = L.projection)
+    return _terms_matrix(eltype(L), map(first, L.precomp), _lazy_coeff(L), L.space, EagerSparseRepr(), L.chunking; projection = L.projection)
 end
 
 function Base.convert(::Type{AbstractMatrix}, L::LazyOperator)
@@ -231,15 +240,11 @@ function lazy_mul!(y::AbstractVecOrMat{T}, L::LazyOperator, x::AbstractVecOrMat,
     return y
 end
 function _add_scalar!(y, L, x, α)
-    L.op isa NCAdd && !iszero(L.op.coeff) && !iszero(α) && (y .+= (α * _conj_if(L.op.coeff, L.conjugate)) .* x)
+    L.op isa NCAdd && !iszero(_lazy_coeff(L)) && !iszero(α) && (y .+= (α * _conj_if(_lazy_coeff(L), L.conjugate)) .* x)
     return y
 end
 
-function Base.:*(L::LazyOperator, x::AbstractVecOrMat)
-    T = promote_type(eltype(L), eltype(x))
-    y = similar(x, T)
-    return mul!(y, L, x)
-end
+Base.:*(L::LazyOperator, x::AbstractVecOrMat) = mul!(_lazy_output_prototype(L, x), L, x)
 
 # `sparsevec` sums the collected values with equal index.
 function Base.:*(L::LazyOperator, x::SparseArrays.AbstractSparseVector)
@@ -251,8 +256,8 @@ function Base.:*(L::LazyOperator, x::SparseArrays.AbstractSparseVector)
     for (term, precomp) in _lazy_terms(L)
         _foreach_term_entry(push_entry, x, L.space, term, precomp, true, L.conjugate, L.projection)
     end
-    if L.op isa NCAdd && !iszero(L.op.coeff)
-        scalar_coeff = _conj_if(L.op.coeff, L.conjugate)
+    if L.op isa NCAdd && !iszero(_lazy_coeff(L))
+        scalar_coeff = _conj_if(_lazy_coeff(L), L.conjugate)
         append!(outinds, SparseArrays.nonzeroinds(x))
         append!(amps, scalar_coeff .* nonzeros(x))
     end
@@ -271,12 +276,12 @@ function get_input(rep::LazyRepr{Symbol}, H)
     rep.input == :sparse && return _sparse_input(H)
 end
 
-function _term_matrix_representation(op::Union{NCMul,ProductOperator}, H::AbstractHilbertSpace, rep::LazyRepr, chunking; kwargs...)
-    scimloperator(LazyOperator(op, H, chunking; kwargs...), get_input(rep, H))
+function _term_matrix_representation(op::Union{NCMul, ProductOperator}, H, rep::LazyRepr, chunking; kwargs...)
+    return scimloperator(LazyOperator(op, H, chunking; kwargs...), get_input(rep, _input_space(H)))
 end
 
 function _matrix_representation(op::NCAdd, bases, space, rep::LazyRepr, chunking; kwargs...)
-    return scimloperator(LazyOperator(op, space, chunking; kwargs...), get_input(rep, space))
+    return scimloperator(LazyOperator(op, space, chunking; kwargs...), get_input(rep, _input_space(space)))
 end
 
 @testitem "lazy matrix_representation" begin

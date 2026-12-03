@@ -370,6 +370,10 @@ _keep_transposed_parts(newstate, state, H::AbstractSubspace) = _keep_transposed_
 _keep_transposed_parts(newstate::ProductState{B}, state::ProductState, H::ProductSpace) where {B} =
     ProductState{B}(map(_keep_transposed_parts, newstate.states, state.states, groups(H)))
 _keep_transposed_parts(newstate, state, H) = newstate
+_istransposed(H) = false
+_istransposed(::TransposedSpace) = true
+_istransposed(H::AbstractSubspace) = _istransposed(parent(H))
+_istransposed(H::ProductSpace) = all(_istransposed, groups(H))
 
 rewrap(::TransposedSpace, space) = TransposedSpace(space)
 @testitem "open_system of a custom algebra" begin

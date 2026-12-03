@@ -123,7 +123,7 @@ _coeff_at_precision(c, ::Type) = c
 
 
 function operator_indices_and_amplitudes!(accumulator, op, space; kwargs...)
-    precomp = precomputation_before_operator_application(op, _input_space(space))
+    precomp = precomputation_before_operator_application(op, space)
     return operator_indices_and_amplitudes_generic!(accumulator, op, space, precomp; kwargs...)
 end
 
@@ -135,8 +135,9 @@ function _skip_outside(outind, projection)
 end
 # On a transposed group, `newstate` holds the transposed action: an output outside the space is an element
 # ⟨state|op|t⟩ with t outside the space, which is not part of the matrix. Only the other groups can leave the space.
+# On the transpose of `Axes(Hout, Hin)`, all groups are transposed and `state` lies outside the output space.
 _skip_outside(outind, projection, newstate, state, space) =
-    _skip_outside(outind, projection || iszero(outind) && isbasisstate(_keep_transposed_parts(newstate, state, space), space))
+    _skip_outside(outind, projection || iszero(outind) && (_istransposed(space) || isbasisstate(_keep_transposed_parts(newstate, state, space), space)))
 
 function operator_indices_and_amplitudes_generic!(accumulator, op, space, precomp; projection)
     Hin, Hout = _input_space(space), _output_space(space)
@@ -151,13 +152,14 @@ function operator_indices_and_amplitudes_generic!(accumulator, op, space, precom
     end
     return accumulator
 end
-@inline function chunked_operator_indices_and_amplitudes_generic!(accumulator, op, space::AbstractHilbertSpace, precomp, input_inds, col_offset; projection)
+@inline function chunked_operator_indices_and_amplitudes_generic!(accumulator, op, space, precomp, input_inds, col_offset; projection)
+    Hin, Hout = _input_space(space), _output_space(space)
     for inind in input_inds
-        state = basisstate(inind, space)
-        newstate, amp = _apply_local_operators(op, state, space, precomp)
+        state = basisstate(inind, Hin)
+        newstate, amp = _apply_local_operators(op, state, Hin, precomp)
         if !iszero(amp)
-            outind = newstate == state ? inind : state_index(newstate, space)
-            if !_skip_outside(outind, projection, newstate, state, space)
+            outind = !(space isa Axes) && newstate == state ? inind : state_index(newstate, Hout)
+            if !_skip_outside(outind, projection, newstate, state, Hout)
                 push_inds_amps!(accumulator, outind, inind - col_offset, amp)
             end
         end
@@ -355,9 +357,16 @@ code_coordinates(space) = nothing
 # On a product space with more than `typemax(Int)` states, positions are not `code + 1`
 code_coordinates(space::ProductSpace) = _exact_codes(space) ? CodeCoordinates(0:(dim(space) - 1), nothing, space.radices) : nothing
 code_coordinates(space::AbstractSubspace) = _code_coordinates(subspace_states(space), subspace_index(space))
+# The codes of `Hin` with the index of `Hout`, when both number their states by codes of the same parent
+function code_coordinates(ax::Axes)
+    cin, cout = code_coordinates(_input_space(ax)), code_coordinates(_output_space(ax))
+    (isnothing(cin) || isnothing(cout) || cin.radices != cout.radices) && return nothing
+    return CodeCoordinates(cin.codes, cout.index, cin.radices)
+end
 _code_coordinates(states, index) = nothing
 _code_coordinates(states::ProductCodes, index::RootKeyedIndex) = CodeCoordinates(states.codes, index, states.parent.radices)
-_position(::FullCodes, code) = code + 1
+# Codes of a subspace with the index of its product space, from `Axes`, have no index either
+_position(::CodeCoordinates{<:Any, Nothing}, code) = code + 1
 _position(coords::CodeCoordinates, code) = _key_position(coords.index, code + 1)
 # The terms of `op` on the groups of `space`, as `KronTerm`s with factors of element type `T` acting on the codes of its
 # states (see `code_coordinates`), with their diagonals merged as in `_split_diagonals`. Terms are summed on their
@@ -372,7 +381,7 @@ function _grouped_terms(op::NCAdd, bases, space, ::Type{T}; projection = false, 
     # A group's matrix is built when it is no larger than the matrices the caller builds anyway. Without `projection`,
     # the matrix of a constrained group would throw for group states that the subspace does not contain.
     tabulated(n) = dim(spaces[n]) <= max(MAX_SUM_DIM, dim(_input_space(space))) &&
-        (projection || !(space isa AbstractSubspace) || !isconstrained(spaces[n]))
+        (projection || space isa ProductSpace || !isconstrained(spaces[n]))
     symbolic = filter(p -> !all(tabulated, p.inds), terms)
     # A sum on all groups would be the whole matrix, which the caller then builds a second time
     maxdim = min(MAX_SUM_DIM, dim(_input_space(space)) ÷ 2)
@@ -476,15 +485,19 @@ struct KronTerm{F <: Tuple}
 end
 mat_eltype(term::KronTerm) = eltype(first(first(term.factors)))
 precomputation_before_operator_application(::KronTerm, space::AbstractHilbertSpace) = code_coordinates(space)
-function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, space::AbstractHilbertSpace, coords, input_inds, col_offset; projection = false, _...)
+# Symbolic terms act on the states of the input space
+precomputation_before_operator_application(op, ax::Axes) = precomputation_before_operator_application(op, _input_space(ax))
+precomputation_before_operator_application(::KronTerm, ax::Axes) = code_coordinates(ax)
+function chunked_operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, space, coords, input_inds, col_offset; projection = false, _...)
+    Hout = _output_space(space)
     column = @inline function (acc, j, col_code, cols)
-        # An entry whose code is `col_code` is in row `j`
+        # On one space, an entry whose code is `col_code` is in row `j`
         emit = @inline function (code, amp)
-            out = code == col_code ? j : _position(coords, code)
+            out = !(space isa Axes) && code == col_code ? j : _position(coords, code)
             return if !iszero(out)
                 push_inds_amps!(acc, out, j - col_offset, amp)
             elseif !projection
-                _skip_outside(out, projection, _code_state(code, space), _code_state(col_code, space), space)
+                _skip_outside(out, projection, _code_state(code, Hout), _code_state(col_code, Hout), Hout)
             end
         end
         _push_kron_entries!(emit, term.factors, cols, col_code, true)
@@ -583,7 +596,7 @@ end
 _layout_digit(code::Int, stride, radix) = _split_digit(code, stride, radix)
 _layout_digit(code, shift, mask) = (code >> shift) % Int & mask
 operator_indices_and_amplitudes_generic!(accumulator, term::KronTerm, space, precomp; kwargs...) =
-    chunked_operator_indices_and_amplitudes_generic!(accumulator, term, space, precomp, 1:dim(space), 0; kwargs...)
+    chunked_operator_indices_and_amplitudes_generic!(accumulator, term, space, precomp, 1:dim(_input_space(space)), 0; kwargs...)
 # `_terms_matrix` builds the sum of the terms: `KronTerm`s on spaces with codes for the eager formats, and the symbolic
 # terms otherwise.
 __matrix_representation(op::NCAdd, bases, space, repr, chunking; tree_split = 10, kwargs...) =
@@ -593,6 +606,7 @@ _partitioned_terms(terms, bases, spaces) = [length(bases) > 1 ? partition_produc
 # The terms are summed in the element type of their matrices, and the identity term is added in that element type
 # promoted with the type of `coeff`.
 function _sum_terms_matrix(terms, coeff, space, repr, chunking; kwargs...)
+    terms, coeff = _with_identity(terms, coeff, space)
     Tterms = _repr_eltype(mapreduce(mat_eltype, promote_type, terms), repr)
     T = _repr_eltype(promote_type(Tterms, typeof(coeff)), repr)
     Tterms == T && return _terms_matrix(Tterms, terms, coeff, space, repr, chunking; kwargs...)
@@ -630,7 +644,7 @@ function sparse_matrix_accumulator(::Type{T}, (N, M)) where T
     return (outinds, ininds, amps)
 end
 # Adds `coeff` at the diagonal entries of the columns `cols`, stored at the column indices `cols .- col_offset`
-function add_identity!!((outinds, ininds, amps), coeff, space, cols=1:dim(space), col_offset=0)
+function add_identity!!((outinds, ininds, amps), coeff, space, cols = 1:dim(space), col_offset = 0)
     append!(outinds, cols)
     append!(ininds, cols .- col_offset)
     append!(amps, Fill(coeff, length(cols)))
@@ -656,34 +670,30 @@ function add_identity!!(m::Matrix{T}, coeff, space::AbstractHilbertSpace; _...) 
     view(m, LinearAlgebra.diagind(m)) .+= coeff
     return m
 end
-function add_identity!!(accumulator, coeff, ax::Axes; projection)
-    Hout = _output_space(ax)
-    for (inind, state) in enumerate(basisstates(_input_space(ax)))
-        outind = state_index(state, Hout)
-        _skip_outside(outind, projection) || push_inds_amps!(accumulator, outind, inind, coeff)
-    end
-    return accumulator
-end
+# Between two spaces, `coeff * I` is a term that maps each state of `Hin` to its position in `Hout`, on codes when the
+# spaces have them
+_with_identity(terms, coeff, space) = terms, coeff
+_with_identity(terms, coeff, ax::Axes) = iszero(coeff) ? (terms, coeff) : (push!(collect(Any, terms), _identity_term(coeff, ax)), zero(coeff))
+_identity_term(coeff, ax::Axes) = isnothing(code_coordinates(ax)) ? NCMul(coeff, Any[]) : KronTerm(((sparse(fill(coeff, 1, 1)), 1),))
 function finalize!(m::Matrix, space)
     return m
 end
 
 
 function _matrix_representation_single_space(op::NCAdd, space, repr, chunking; kwargs...)
-    _terms_matrix(_repr_eltype(mat_eltype(op), repr), NCterms(op), op.coeff, space, repr, chunking; kwargs...)
+    return _terms_matrix(_repr_eltype(mat_eltype(op), repr), _with_identity(NCterms(op), op.coeff, space)..., space, repr, chunking; kwargs...)
 end
 
 # The matrix of `sum(terms) + coeff * I` with element type `T`. A new format defines a method of this and of
 # `_canonicalize_repr`, and of `_convert_repr_eltype` for operators that are a multiple of the identity.
 _terms_matrix(::Type{T}, terms, coeff, space, repr::EagerDenseRepr, ::NoChunking; kwargs...) where {T} = _accumulated_matrix(T, terms, coeff, space, repr; kwargs...)
-_terms_matrix(::Type{T}, terms, coeff, space::Axes, repr::EagerSparseRepr, ::NoChunking; kwargs...) where {T} = _accumulated_matrix(T, terms, coeff, space, repr; kwargs...)
 
 function _accumulated_matrix(::Type{T}, terms, coeff, space, repr; kwargs...) where T
     accumulator = matrix_accumulator(T, length(terms), _matrix_size(space), repr)
     for term in terms
         operator_indices_and_amplitudes!(accumulator, term, space; kwargs...)
     end
-    iszero(coeff) || add_identity!!(accumulator, coeff, space; kwargs...)
+    iszero(coeff) || add_identity!!(accumulator, coeff, space)
     return finalize!(accumulator, space)
 end
 
@@ -739,7 +749,7 @@ representation
 
 Return the matrix of the symbolic operator `op` on `space`; see [`representation`](@ref) for `repr`. With
 [`Axes`](@ref)`(Hout, Hin)` it maps `Hin` to `Hout`; the two must have the same groups, such as two sectors of the
-same modes, and two different spaces support only eager formats without chunking.
+same modes.
 
 `projection=true` drops matrix elements to states outside the space (outside `Hout` with `Axes`) instead of throwing.
 `chunking` is `NoChunking()`, `TermChunking(scheduler)` or `StateChunking(scheduler)`.
@@ -762,13 +772,14 @@ function matrix_representation(op, ax::Axes, repr=EagerSparseRepr(); projection=
     Hout, Hin = _operator_axes(ax)
     Hout == Hin && return matrix_representation(op, Hin, repr; projection, chunking, kwargs...)
     repr = _matrix_format(repr)
-    repr isa Union{EagerSparseRepr,EagerDenseRepr} && chunking isa NoChunking || throw(ArgumentError("Lazy and chunked representations with `Axes(Hout, Hin)` need `Hout == Hin`."))
+    repr isa Union{EagerSparseRepr, EagerDenseRepr, LazyRepr} || throw(ArgumentError("With `Axes(Hout, Hin)`, the format must be sparse, dense or lazy, got $(nameof(typeof(repr)))."))
     _check_operator(op, ax)
     _check_matrix_size(Hin)
     _check_matrix_size(Hout)
     if trivial_operator(op)
         coeff = get_trivial_op_coeff(op)
-        return _accumulated_matrix(_repr_eltype(typeof(coeff), repr), (), coeff, ax, repr; projection)
+        repr isa LazyRepr && (repr = EagerSparseRepr())
+        return _accumulated_matrix(_repr_eltype(typeof(coeff), repr), _with_identity((), coeff, ax)..., ax, repr; projection)
     end
     repr, kwargs = _with_amplitude_eltype(repr, op, Hin, kwargs)
     return _with_format_eltype(_matrix_representation(_at_format_precision(op, repr), _checked_group_ids(op, Hin), ax, repr, chunking; projection, kwargs...), repr)
@@ -1298,6 +1309,37 @@ end
     @test representation("010", Axes(H)) == representation("010", H)
     @test_throws ArgumentError representation(f[1], Axes(H))
     @test_throws ArgumentError representation(ket, Axes(Hout, Hout))
+end
+
+@testitem "Operators between sectors of one parent" begin
+    using LinearAlgebra, SparseArrays, OhMyThreads
+    using FermionicHilbertSpaces: Axes, StateChunking, LazyRepr, change_basis
+    @spins S 1 // 2
+    @bosons b
+    Sz = sum(S[k][:z] for k in 1:6)
+    Hspin = hilbert_space(S, 1:6)
+    Hb = hilbert_space(b, 1:3, 4)
+    cases = [
+        (sum(S[k][:+] for k in 1:6), Hspin, hilbert_space(S, 1:6, Sz => 1), hilbert_space(S, 1:6, Sz => 0), false),
+        (sum(S[k][:+] for k in 1:6), Hspin, hilbert_space(S, 1:6, Sz => 1:2), hilbert_space(S, 1:6, Sz => 0), false),
+        (S[1][:+] * S[2][:+] + S[1][:-] * S[2][:-], Hspin, hilbert_space(S, 1:6, Sz => 1), hilbert_space(S, 1:6, Sz => -1), true),
+        (b[1]' + 0.5 * b[2]' * b[3]' * b[3] + 0.1, Hb, hilbert_space(b, 1:3, 4, NumberConservation(3)), hilbert_space(b, 1:3, 4, NumberConservation(2)), true),
+        (1im * S[1][:+] * S[2][:z] + 0.3, Hspin, hilbert_space(S, 1:6, Sz => -1:1), Hspin, true),
+    ]
+    for (op, H, Hout, Hin, projection) in cases
+        blk = change_basis(representation(op, H), H => Axes(Hout, Hin); projection = true)
+        L = representation(op, Axes(Hout, Hin), :lazy; projection)
+        v, w = randn(ComplexF64, dim(Hin)), randn(ComplexF64, dim(Hout))
+        @test representation(op, Axes(Hout, Hin); projection) == blk
+        @test representation(op, Axes(Hout, Hin), Matrix; projection) == blk
+        @test representation(op, Axes(Hout, Hin); projection, chunking = StateChunking(DynamicScheduler())) == blk
+        @test L * v ≈ blk * v && L' * w ≈ blk' * w && transpose(L) * w ≈ transpose(blk) * w
+        @test representation(op, Axes(Hout, Hin), :lazy; projection, chunking = StateChunking(DynamicScheduler())) * v ≈ blk * v
+        X = randn(dim(Hin), 2)
+        @test representation(op, Axes(Hout, Hin), LazyRepr(X); projection) * X ≈ blk * X
+    end
+    @test size(representation(Sz, Axes(hilbert_space(S, 1:6, Sz => 10), Hspin); projection = true)) == (0, 64)
+    @test_throws ArgumentError representation(Sz, Axes(hilbert_space(S, 1:6, Sz => 0), Hspin), FermionicHilbertSpaces.PartitionedSparseRepr())
 end
 
 @testitem "Product-space term matrices padded by identities" begin
