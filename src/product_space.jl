@@ -318,6 +318,24 @@ particle_number(state::ProductState) = sum(particle_number, atomic_factors(state
 
 end
 
+@testitem "Images outside a group of a product space" begin
+    import FermionicHilbertSpaces: @field, Op, AbstractBasisState, apply_local_operator, mat_eltype, matrix_column
+    struct Raise end
+    struct Level <: AbstractBasisState
+        n::Int
+    end
+    apply_local_operator(::Raise, state::Level, space, precomp) = (Level(state.n + 1), 1)
+    mat_eltype(::Type{Raise}) = Int
+    @field u::Raise
+    @fermions f
+    H = tensor_product(hilbert_space(u, (1,), Level.(0:1)), hilbert_space(f, 1:2))
+    op = Op(Raise(), u[1]) * f[1]'
+    col = matrix_column(op, H; projection = true)
+    M = [sum((amp for (t, amp) in col(s) if t == t0); init = 0) for t0 in basisstates(H), s in basisstates(H)]
+    @test M == kron(representation(f[1]', hilbert_space(f, 1:2)), [0 0; 1 0])
+    @test_throws ArgumentError matrix_column(op, H)(basisstate(2, H))
+end
+
 @testitem "dim of a ProductSpace beyond typemax(Int)" begin
     @spins S 1 // 2
     H = hilbert_space(S, 1:64)

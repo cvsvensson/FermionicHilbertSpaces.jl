@@ -1395,6 +1395,22 @@ end
     @test representation(2 * f[1]' * f[2] * b[1]' + hc, H) isa SparseMatrixCSC{Float64}
 end
 
+@testitem "Products on a group whose matrix is not built" begin
+    @fermions f
+    @boson b
+    # The fermion group has more states than `H`, so its matrix is not built
+    H = tensor_product(hilbert_space(f, 1:13, NumberConservation(2)), hilbert_space(b, 2))
+    Hfull = tensor_product(hilbert_space(f, 1:13), hilbert_space(b, 2))
+    op = (1 + 2im) * f[1]' * f[13] * b' + f[2]' * f[5]' * f[3] * f[4] + hc
+    inds = [state_index(s, Hfull) for s in basisstates(H)]
+    ref = representation(op, Hfull)[inds, inds]
+    L = representation(op, H, :lazy)
+    x = rand(ComplexF64, dim(H))
+    @test representation(op, H) ≈ ref
+    @test L * x ≈ ref * x
+    @test transpose(L) * x ≈ transpose(ref) * x
+end
+
 @testitem "Dense/sparse/lazy matrix representation agree" begin
     using SparseArrays, LinearAlgebra
     import FermionicHilbertSpaces.SciMLOperators: concretize
