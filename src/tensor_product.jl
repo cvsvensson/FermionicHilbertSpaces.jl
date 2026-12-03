@@ -722,10 +722,6 @@ function default_partial_trace_alg(m::Union{AbstractVecOrMat, UniformScaling}, H
     return subcost < _effective_dim(m, H) ? SubsystemPartialTraceAlg() : FullPartialTraceAlg()
 end
 default_partial_trace_alg(m::Union{AbstractVecOrMat, UniformScaling}, Hsub, H, ::Nothing) = dim(Hsub)^2 < _effective_dim(m, H) ? SubsystemPartialTraceAlg() : FullPartialTraceAlg()
-# Building a map, both algorithms emit the same terms, and SubsystemPartialTraceAlg visits each basis state of H once
-# instead of every pair.
-default_partial_trace_alg(Hsub, H, Hcomp) = SubsystemPartialTraceAlg()
-default_partial_trace_alg(Hsub, H, ::Nothing) = dim(Hsub)^2 < dim(H)^2 ? SubsystemPartialTraceAlg() : FullPartialTraceAlg()
 
 partial_trace_phase_factor_eltype(::AbstractAtomicHilbertSpace) = Int
 
@@ -1126,7 +1122,7 @@ const EmbedMap = SuperoperatorMap{:EmbedMap}
 const PartialTransposeMap = SuperoperatorMap{:PartialTransposeMap}
 
 # The map checks nothing, so `projection` has no effect.
-function PartialTraceMap(H::AbstractHilbertSpace, Hsub::AbstractHilbertSpace; complement = Base.inferencebarrier(complementary_subsystem(H, Hsub)), alg = default_partial_trace_alg(Hsub, H, complement), projection = false, kwargs...)
+function PartialTraceMap(H::AbstractHilbertSpace, Hsub::AbstractHilbertSpace; complement = Base.inferencebarrier(complementary_subsystem(H, Hsub)), alg = SubsystemPartialTraceAlg(), projection = false, kwargs...)
     map = partial_trace_map(H, Hsub, complement, alg; kwargs...)
     return PartialTraceMap(H, Hsub, Hsub, complement, kwargs, map)
 end
@@ -1214,7 +1210,7 @@ matrix map with `sparse(op)`. It skips the states of `H` that [`partial_trace`](
 unlike `partial_trace`, does not check its input.
 """
 partial_trace((H, Hsub)::Pair{<:AbstractHilbertSpace}; kwargs...) = PartialTraceMap(H, _subsystem(Hsub, H); kwargs...)
-function partial_trace_map(H, Hsub; complement=complementary_subsystem(H, Hsub), alg=default_partial_trace_alg(Hsub, H, complement), kwargs...)
+function partial_trace_map(H, Hsub; complement=complementary_subsystem(H, Hsub), alg=SubsystemPartialTraceAlg(), kwargs...)
     partial_trace_map(H, Hsub, complement, alg; kwargs...)
 end
 
