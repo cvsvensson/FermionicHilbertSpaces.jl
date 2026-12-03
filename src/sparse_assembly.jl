@@ -61,7 +61,7 @@ function _collect_block!(block, capacity, precomps, coeff, space, incols, offset
         chunked_operator_indices_and_amplitudes_generic!(block, term, space, precomp, incols, offset; kwargs...)
         isnothing(known) && (capacity = _reserve_remaining!(block, capacity, k, length(precomps), extra))
     end
-    iszero(coeff) || add_identity!!(block, coeff, space, incols, offset; kwargs...)
+    iszero(coeff) || add_identity!!(block, coeff, space, incols, offset)
     return capacity
 end
 
@@ -87,7 +87,7 @@ function _blocked_sparse_matrix(::Type{T}, precomps, coeff, space, incols = 1:di
     B = max(1, cld(SPARSE_BLOCK_SIZE * M, max(Nin, 1)))
     if 0 < M <= B
         ijv = _collect_ijv(T, precomps, coeff, space, incols, offset; kwargs...)
-        return _trimmed!(SparseArrays.sparse!(ijv..., N, M), length(first(ijv)))
+        return finalize!(ijv, N, M)
     end
     blockcapacity = 0
     block = (rows, cols, amps) = sparse_matrix_accumulator(T, (0, 0))

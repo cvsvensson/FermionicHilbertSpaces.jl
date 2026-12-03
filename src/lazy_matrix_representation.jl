@@ -30,7 +30,8 @@ function Base.show(io::IO, L::LazyOperator)
     show(IOContext(io, :compact => true), L.space)
 end
 
-function LazyOperator(_op, space::S, chunking::C=NoChunking(); projection=false, conjugate=false, ishermitian=_ishermitian(_op), T=mat_eltype(_op), concretizer=NoConcretizer()
+function LazyOperator(
+        _op, space::S, chunking::C = NoChunking(); projection = false, conjugate = false, ishermitian = !(space isa Axes) && _ishermitian(_op), T = mat_eltype(_op), concretizer = NoConcretizer()
 ) where {S,C<:AbstractChunkingStrategy}
     op = __concretize(_op, concretizer)
     precomp = lazy_precomputation(op, space; projection)
@@ -44,13 +45,12 @@ end
 
 # Data that `lazy_mul!` needs to apply `op` on `space`, computed once when the `LazyOperator`
 # is constructed. For an `NCAdd` it is a vector of `(term, precomp)` tuples for the terms of
-# `op` without its scalar, which is a term only between two spaces (see `_lazy_coeff`).
+# `op` without its scalar, which is a term only between two spaces (see `_with_identity`).
 lazy_precomputation(op, space; _...) = precomputation_before_operator_application(op, space)
 function lazy_precomputation(op::NCAdd, space; projection)
     bases = group_ids(_input_space(space))
-    terms = collect(Any, length(bases) == 1 ? NCterms(op) : _grouped_terms(op, bases, space, Missing; projection))
-    space isa Axes && !iszero(op.coeff) && push!(terms, _identity_term(op.coeff, space))
-    return _precomputed_terms(terms, space)
+    terms = length(bases) == 1 ? NCterms(op) : _grouped_terms(op, bases, space, Missing; projection)
+    return _precomputed_terms(first(_with_identity(terms, op.coeff, space)), space)
 end
 _lazy_coeff(L) = L.space isa Axes ? zero(L.op.coeff) : L.op.coeff
 
@@ -68,8 +68,8 @@ end
 
 
 # The default cache, `similar(input, T, dims)`, fails for lengths that do not fit in an `Int`.
-function scimloperator(L::LazyOperator, input = Vector{eltype(L)}(undef, size(L, 2)), output = size(L, 1) == size(L, 2) ? input : similar(input, size(L, 1)); kwargs...)
-    SciMLOperators.FunctionOperator(L, input, output; ishermitian=ishermitian(L), op_adjoint=adjoint(L), isconstant=true, T=eltype(L), islinear=true, batch=true, cache=(similar(input), similar(output)), kwargs...)
+function scimloperator(L::LazyOperator, input = Vector{eltype(L)}(undef, size(L, 2)), output = size(L, 1) == size(L, 2) ? input : _lazy_output_prototype(L, input); kwargs...)
+    return SciMLOperators.FunctionOperator(L, input, output; ishermitian = ishermitian(L), op_adjoint = adjoint(L), isconstant = true, T = eltype(L), islinear = true, batch = true, cache = (similar(input, eltype(output)), similar(output)), kwargs...)
 end
 
 (L::LazyOperator)(w, v, u, p, t, α, β) = mul!(w, L, v, α, β)
@@ -240,7 +240,7 @@ function lazy_mul!(y::AbstractVecOrMat{T}, L::LazyOperator, x::AbstractVecOrMat,
     return y
 end
 function _add_scalar!(y, L, x, α)
-    L.op isa NCAdd && !iszero(_lazy_coeff(L)) && !iszero(α) && (y .+= (α * _conj_if(L.op.coeff, L.conjugate)) .* x)
+    L.op isa NCAdd && !iszero(_lazy_coeff(L)) && !iszero(α) && (y .+= (α * _conj_if(_lazy_coeff(L), L.conjugate)) .* x)
     return y
 end
 
@@ -257,7 +257,7 @@ function Base.:*(L::LazyOperator, x::SparseArrays.AbstractSparseVector)
         _foreach_term_entry(push_entry, x, L.space, term, precomp, true, L.conjugate, L.projection)
     end
     if L.op isa NCAdd && !iszero(_lazy_coeff(L))
-        scalar_coeff = _conj_if(L.op.coeff, L.conjugate)
+        scalar_coeff = _conj_if(_lazy_coeff(L), L.conjugate)
         append!(outinds, SparseArrays.nonzeroinds(x))
         append!(amps, scalar_coeff .* nonzeros(x))
     end

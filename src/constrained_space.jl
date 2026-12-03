@@ -173,8 +173,8 @@ function root_keyed_index(space, states)
     B = statetype(space)
     (eltype(states) == B || all(state -> same_state_kind(state, B), states)) || return nothing
     ks = _parent_keys(states, space)
-    any(iszero, ks) && return nothing
-    maxkey = maximum(ks; init = 0)
+    minkey, maxkey = isempty(states) ? (1, 0) : extrema(ks)
+    iszero(minkey) && return nothing
     use_table = maxkey <= min(INDEX_TABLE_RATIO * length(states), INDEX_TABLE_MAX_LENGTH)
     table, dict = zeros(Int32, use_table ? Int(maxkey) : 0), Dict{typeof(maxkey), Int}()
     fill_positions!(use_table ? table : sizehint!(dict, length(states)), ks, states)

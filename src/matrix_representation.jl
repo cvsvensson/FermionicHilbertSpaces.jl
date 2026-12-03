@@ -135,8 +135,9 @@ function _skip_outside(outind, projection)
 end
 # On a transposed group, `newstate` holds the transposed action: an output outside the space is an element
 # ⟨state|op|t⟩ with t outside the space, which is not part of the matrix. Only the other groups can leave the space.
+# On the transpose of `Axes(Hout, Hin)`, all groups are transposed and `state` lies outside the output space.
 _skip_outside(outind, projection, newstate, state, space) =
-    _skip_outside(outind, projection || iszero(outind) && isbasisstate(_keep_transposed_parts(newstate, state, space), space))
+    _skip_outside(outind, projection || iszero(outind) && (_istransposed(space) || isbasisstate(_keep_transposed_parts(newstate, state, space), space)))
 
 function operator_indices_and_amplitudes_generic!(accumulator, op, space, precomp; projection)
     Hin, Hout = _input_space(space), _output_space(space)
@@ -382,33 +383,39 @@ function _grouped_terms(op::NCAdd, bases, space, ::Type{T}; projection = false, 
     tabulated(n) = dim(spaces[n]) <= max(MAX_SUM_DIM, dim(_input_space(space))) &&
         (projection || !(isconstrained(_input_space(space)) || isconstrained(_output_space(space))) || !isconstrained(spaces[n]))
     symbolic = filter(p -> !all(tabulated, p.inds), terms)
-    by_support = _sum_supports(filter(p -> all(tabulated, p.inds), terms), spaces, coords)
+    # A sum on all groups would be the whole matrix, which the caller then builds a second time
+    maxdim = min(MAX_SUM_DIM, dim(_input_space(space)) ÷ 2)
+    by_support = _sum_supports(filter(p -> all(tabulated, p.inds), terms), spaces, coords, maxdim)
     # The factors of the KronTerms are sparse, so the local matrices are built sparse whatever the output format
     local_repr = EagerSparseRepr{T}()
-    sums = [(_support_sum(ps, support, spaces, local_repr; tree_split, projection, kwargs...), support) for (support, ps) in by_support if _summable(support, spaces, coords)]
+    sums = [(_support_sum(ps, support, spaces, local_repr; tree_split, projection, kwargs...), support) for (support, ps) in by_support if _summable(support, spaces, coords, maxdim)]
     sums = [KronTerm(((A, _layout(coords, spaces, support)),)) for (A, support) in _split_diagonals(sums, spaces, diagonal_dim)]
-    rest = Any[p for (support, ps) in by_support if !_summable(support, spaces, coords) for p in ps]
+    rest = Any[p for (support, ps) in by_support if !_summable(support, spaces, coords, maxdim) for p in ps]
     return [sums; _kron_terms(rest, coords, spaces, local_repr; projection, kwargs...); [_computed_term(p, coords) for p in symbolic]]
 end
 # The products `prodops` by the support of their sum: the groups from their first to their last group, or their own
-# groups when the matrix on that range has more than `MAX_SUM_DIM` columns. Products on fewer groups join the smallest
+# groups when the matrix on that range has more than `maxdim` columns. Products on fewer groups join the smallest
 # summable support that contains theirs.
-function _sum_supports(prodops, spaces, coords)
+function _sum_supports(prodops, spaces, coords, maxdim)
     by_support = Dict{Vector{Int}, Vector{Any}}()
     for prodop in prodops
         range = collect(first(prodop.inds):last(prodop.inds))
-        push!(get!(() -> [], by_support, _support_dim(spaces, range) <= MAX_SUM_DIM ? range : prodop.inds), prodop)
+        push!(get!(() -> [], by_support, _support_dim(spaces, range) <= maxdim ? range : prodop.inds), prodop)
     end
-    for support in sort!(collect(keys(by_support)); by = s -> _support_dim(spaces, s))
-        targets = [t for t in keys(by_support) if t != support && support ⊆ t && _summable(t, spaces, coords)]
-        isempty(targets) || append!(by_support[argmin(t -> _support_dim(spaces, t), targets)], pop!(by_support, support))
+    supports = sort!([(_support_dim(spaces, s), s) for s in keys(by_support)])
+    targets = [(d, t) for (d, t) in supports if _summable(d, t, coords, maxdim)]
+    for (d, support) in supports
+        i = findfirst(((_, t),) -> t != support && support ⊆ t && haskey(by_support, t), targets)
+        isnothing(i) || append!(by_support[last(targets[i])], pop!(by_support, support))
     end
     return by_support
 end
-_support_dim(spaces, support) = prod(n -> big(dim(spaces[n])), support)
+# Only compared with limits of at most `MAX_SUM_DIM`, so a float product is exact enough and cannot overflow
+_support_dim(spaces, support) = prod(n -> Float64(dim(spaces[n])), support; init = 1.0)
 # On full codes, `_kron_mul!` and the counting fold of `_foldl_columns` read the local state of each factor with a
 # stride, so a sum on groups that are not consecutive needs listed codes.
-_summable(support, spaces, coords) = _support_dim(spaces, support) <= MAX_SUM_DIM && (_contiguous(support) || !(coords isa FullCodes))
+_summable(support, spaces, coords, maxdim) = _summable(_support_dim(spaces, support), support, coords, maxdim)
+_summable(d::Float64, support, coords, maxdim) = d <= maxdim && (_contiguous(support) || !(coords isa FullCodes))
 # The sparse sum of the products `prodops` on the sorted groups `support`
 function _support_sum(prodops, support, spaces, repr; tree_split, kwargs...)
     A = _sum_matrices([_support_matrix(p, support, spaces, repr; kwargs...) for p in prodops], repr; tree_split)
@@ -643,6 +650,7 @@ _partitioned_terms(terms, bases, spaces) = [length(bases) > 1 ? partition_produc
 # The terms are summed in the element type of their matrices, and the identity term is added in that element type
 # promoted with the type of `coeff`.
 function _sum_terms_matrix(terms, coeff, space, repr, chunking; kwargs...)
+    terms, coeff = _with_identity(terms, coeff, space)
     Tterms = _repr_eltype(mapreduce(mat_eltype, promote_type, terms), repr)
     T = _repr_eltype(promote_type(Tterms, typeof(coeff)), repr)
     Tterms == T && return _terms_matrix(Tterms, terms, coeff, space, repr, chunking; kwargs...)
@@ -680,7 +688,7 @@ function sparse_matrix_accumulator(::Type{T}, (N, M)) where T
     return (outinds, ininds, amps)
 end
 # Adds `coeff` at the diagonal entries of the columns `cols`, stored at the column indices `cols .- col_offset`
-function add_identity!!((outinds, ininds, amps), coeff, space, cols = 1:dim(space), col_offset = 0; _...)
+function add_identity!!((outinds, ininds, amps), coeff, space, cols = 1:dim(space), col_offset = 0)
     append!(outinds, cols)
     append!(ininds, cols .- col_offset)
     append!(amps, Fill(coeff, length(cols)))
@@ -706,12 +714,10 @@ function add_identity!!(m::Matrix{T}, coeff, space::AbstractHilbertSpace; _...) 
     view(m, LinearAlgebra.diagind(m)) .+= coeff
     return m
 end
-function add_identity!!(accumulator, coeff, ax::Axes, cols = 1:dim(_input_space(ax)), col_offset = 0; projection = false, _...)
-    term = _identity_term(coeff, ax)
-    return chunked_operator_indices_and_amplitudes_generic!(accumulator, term, ax, precomputation_before_operator_application(term, ax), cols, col_offset; projection)
-end
-# Between two spaces the identity maps each state of `Hin` to its position in `Hout`, as a term on codes when the
+# Between two spaces, `coeff * I` is a term that maps each state of `Hin` to its position in `Hout`, on codes when the
 # spaces have them
+_with_identity(terms, coeff, space) = terms, coeff
+_with_identity(terms, coeff, ax::Axes) = iszero(coeff) ? (terms, coeff) : (push!(collect(Any, terms), _identity_term(coeff, ax)), zero(coeff))
 _identity_term(coeff, ax::Axes) = isnothing(code_coordinates(ax)) ? NCMul(coeff, Any[]) : KronTerm(((sparse(fill(coeff, 1, 1)), 1),))
 function finalize!(m::Matrix, space)
     return m
@@ -719,7 +725,7 @@ end
 
 
 function _matrix_representation_single_space(op::NCAdd, space, repr, chunking; kwargs...)
-    _terms_matrix(_repr_eltype(mat_eltype(op), repr), NCterms(op), op.coeff, space, repr, chunking; kwargs...)
+    return _terms_matrix(_repr_eltype(mat_eltype(op), repr), _with_identity(NCterms(op), op.coeff, space)..., space, repr, chunking; kwargs...)
 end
 
 # The matrix of `sum(terms) + coeff * I` with element type `T`. A new format defines a method of this and of
@@ -731,7 +737,7 @@ function _accumulated_matrix(::Type{T}, terms, coeff, space, repr; kwargs...) wh
     for term in terms
         operator_indices_and_amplitudes!(accumulator, term, space; kwargs...)
     end
-    iszero(coeff) || add_identity!!(accumulator, coeff, space; kwargs...)
+    iszero(coeff) || add_identity!!(accumulator, coeff, space)
     return finalize!(accumulator, space)
 end
 
@@ -810,13 +816,14 @@ function matrix_representation(op, ax::Axes, repr=EagerSparseRepr(); projection=
     Hout, Hin = _operator_axes(ax)
     Hout == Hin && return matrix_representation(op, Hin, repr; projection, chunking, kwargs...)
     repr = _matrix_format(repr)
+    repr isa Union{EagerSparseRepr, EagerDenseRepr, LazyRepr} || throw(ArgumentError("With `Axes(Hout, Hin)`, the format must be sparse, dense or lazy, got $(nameof(typeof(repr)))."))
     _check_operator(op, ax)
     _check_matrix_size(Hin)
     _check_matrix_size(Hout)
     if trivial_operator(op)
         coeff = get_trivial_op_coeff(op)
         repr isa LazyRepr && (repr = EagerSparseRepr())
-        return _accumulated_matrix(_repr_eltype(typeof(coeff), repr), (), coeff, ax, repr; projection)
+        return _accumulated_matrix(_repr_eltype(typeof(coeff), repr), _with_identity((), coeff, ax)..., ax, repr; projection)
     end
     repr, kwargs = _with_amplitude_eltype(repr, op, Hin, kwargs)
     return _with_format_eltype(_matrix_representation(_at_format_precision(op, repr), _checked_group_ids(op, Hin), ax, repr, chunking; projection, kwargs...), repr)
@@ -1350,7 +1357,7 @@ end
 
 @testitem "Operators between sectors of one parent" begin
     using LinearAlgebra, SparseArrays, OhMyThreads
-    using FermionicHilbertSpaces: Axes, StateChunking, change_basis
+    using FermionicHilbertSpaces: Axes, StateChunking, LazyRepr, change_basis
     @spins S 1 // 2
     @bosons b
     Sz = sum(S[k][:z] for k in 1:6)
@@ -1358,8 +1365,10 @@ end
     Hb = hilbert_space(b, 1:3, 4)
     cases = [
         (sum(S[k][:+] for k in 1:6), Hspin, hilbert_space(S, 1:6, Sz => 1), hilbert_space(S, 1:6, Sz => 0), false),
+        (sum(S[k][:+] for k in 1:6), Hspin, hilbert_space(S, 1:6, Sz => 1:2), hilbert_space(S, 1:6, Sz => 0), false),
+        (S[1][:+] * S[2][:+] + S[1][:-] * S[2][:-], Hspin, hilbert_space(S, 1:6, Sz => 1), hilbert_space(S, 1:6, Sz => -1), true),
         (b[1]' + 0.5 * b[2]' * b[3]' * b[3] + 0.1, Hb, hilbert_space(b, 1:3, 4, NumberConservation(3)), hilbert_space(b, 1:3, 4, NumberConservation(2)), true),
-        (S[1][:+] * S[2][:z] + 0.3, Hspin, hilbert_space(S, 1:6, Sz => -1:1), Hspin, true),
+        (1im * S[1][:+] * S[2][:z] + 0.3, Hspin, hilbert_space(S, 1:6, Sz => -1:1), Hspin, true),
     ]
     for (op, H, Hout, Hin, projection) in cases
         blk = change_basis(representation(op, H), H => Axes(Hout, Hin); projection = true)
@@ -1369,7 +1378,12 @@ end
         @test representation(op, Axes(Hout, Hin), Matrix; projection) == blk
         @test representation(op, Axes(Hout, Hin); projection, chunking = StateChunking(DynamicScheduler())) == blk
         @test L * v ≈ blk * v && L' * w ≈ blk' * w && transpose(L) * w ≈ transpose(blk) * w
+        @test representation(op, Axes(Hout, Hin), :lazy; projection, chunking = StateChunking(DynamicScheduler())) * v ≈ blk * v
+        X = randn(dim(Hin), 2)
+        @test representation(op, Axes(Hout, Hin), LazyRepr(X); projection) * X ≈ blk * X
     end
+    @test size(representation(Sz, Axes(hilbert_space(S, 1:6, Sz => 10), Hspin); projection = true)) == (0, 64)
+    @test_throws ArgumentError representation(Sz, Axes(hilbert_space(S, 1:6, Sz => 0), Hspin), FermionicHilbertSpaces.PartitionedSparseRepr())
 end
 
 @testitem "Product-space term matrices padded by identities" begin
