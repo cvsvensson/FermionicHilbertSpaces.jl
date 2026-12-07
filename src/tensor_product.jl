@@ -617,7 +617,7 @@ _check_projection(Hfrom, Hto) = nothing
 _per_axis(H::AbstractHilbertSpace, n::Val) = Axes(ntuple(_ -> H, n))
 _per_axis(ax::Axes, n::Val) = ax
 _change_basis(m::AbstractMatrix, (Uout, Uin)) = Uout * m * Uin'
-_change_basis(m::LowRankMatrix, (Uout, Uin)) = Uout * Matrix(m) * Uin'
+_change_basis(m::LowRankMatrix, (Uout, Uin)) = (Uout * m.U) * transpose(conj(Uin) * m.V)
 _change_basis(v::AbstractVector, (U,)) = U * v
 _change_basis(m::UniformScaling, (Uout, Uin)) = m.λ * (Uout * Uin')
 
@@ -1420,8 +1420,8 @@ end
     @test_throws ArgumentError FermionicHilbertSpaces.change_basis(sparsevec([4], [1.0], 4), Hfull => Hsec)
 end
 
-@testitem "Partial trace of a low-rank matrix" begin
-    import FermionicHilbertSpaces: LowRankMatrix, FullPartialTraceAlg, SubsystemPartialTraceAlg
+@testitem "Partial trace and change of basis of a low-rank matrix" begin
+    import FermionicHilbertSpaces: LowRankMatrix, FullPartialTraceAlg, SubsystemPartialTraceAlg, change_basis, Axes
     @fermions f
     H = hilbert_space(f, 1:6, NumberConservation(3))
     Hsub = subregion(hilbert_space(f, [1, 3, 5]), H)
@@ -1430,6 +1430,8 @@ end
     for alg in (FullPartialTraceAlg(), SubsystemPartialTraceAlg())
         @test partial_trace(L, H => Hsub; alg) ≈ ref
     end
+    Hto = Axes(hilbert_space(f, 1:6, NumberConservation(2:3)), hilbert_space(f, 1:6))
+    @test change_basis(L, H => Hto) ≈ change_basis(Matrix(L), H => Hto)
 end
 
 @testitem "Superoperator maps on a low-rank matrix" begin
