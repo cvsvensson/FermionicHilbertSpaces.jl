@@ -1075,7 +1075,7 @@ _adjoint_superop(S::LinearAlgebra.Transpose{<:Any,<:SparseMatrixCSC}) = conj(par
 _adjoint_superop(S::SparseMatrixCSC) = transpose(conj(S))
 
 # w = S * vec(L) for S = transpose(St), without forming L
-function _superop_mul_low_rank!(w::AbstractVector, S::LinearAlgebra.Transpose{<:Any,<:SparseMatrixCSC}, L::LowRankMatrix)
+function _superop_mul_low_rank!(w::AbstractVector, S::LinearAlgebra.Transpose{<:Any, <:SparseMatrixCSC}, L::LowRankMatrix)
     D = size(L, 1)
     size(L, 2) == D && size(S, 2) == D^2 || throw(DimensionMismatch("The input matrix must be square with $(size(S, 2)) entries, got size $(size(L))"))
     length(w) == size(S, 1) || throw(DimensionMismatch("The output vector must have length $(size(S, 1)), got $(length(w))"))
