@@ -1074,10 +1074,10 @@ end
 _adjoint_superop(S::LinearAlgebra.Transpose{<:Any,<:SparseMatrixCSC}) = conj(parent(S))
 _adjoint_superop(S::SparseMatrixCSC) = transpose(conj(S))
 
-# w = S * vec(ψψ†) for S = transpose(St), without forming ψψ†
-function _apply_superop_on_pure_state!(w::AbstractVector, S::LinearAlgebra.Transpose{<:Any,<:SparseMatrixCSC}, ψ::AbstractVector)
-    D = length(ψ)
-    size(S, 2) == D^2 || throw(DimensionMismatch("The map must have `length(ψ)^2` = $(D^2) columns, got $(size(S, 2))"))
+# w = S * vec(L) for S = transpose(St), without forming L
+function _superop_mul_low_rank!(w::AbstractVector, S::LinearAlgebra.Transpose{<:Any,<:SparseMatrixCSC}, L::LowRankMatrix)
+    D = size(L, 1)
+    size(L, 2) == D && size(S, 2) == D^2 || throw(DimensionMismatch("The input matrix must be square with $(size(S, 2)) entries, got size $(size(L))"))
     length(w) == size(S, 1) || throw(DimensionMismatch("The output vector must have length $(size(S, 1)), got $(length(w))"))
     St = parent(S)
     rows = rowvals(St)
@@ -1085,8 +1085,8 @@ function _apply_superop_on_pure_state!(w::AbstractVector, S::LinearAlgebra.Trans
     @inbounds for K in axes(St, 2)
         acc = zero(eltype(w))
         for p in nzrange(St, K)
-            k, j = divrem(rows[p] - 1, D) .+ 1 # rows[p] is the column-major linear index of (j, k) in ψψ†
-            acc += vals[p] * (ψ[j] * conj(ψ[k]))
+            k, j = divrem(rows[p] - 1, D) .+ 1 # rows[p] is the column-major linear index of (j, k) in L
+            acc += vals[p] * L[j, k]
         end
         w[K] = acc
     end
@@ -1184,22 +1184,25 @@ _is_pure_state(op::SuperoperatorMap, in) = in isa AbstractVector && length(in) =
 _map_input(op::SuperoperatorMap, in) = _canonicalize_pt_input(in, op.Hin)
 
 function (op::SuperoperatorMap)(in)
-    n = dim(op.Hout)
-    _is_pure_state(op, in) && return reshape(_apply_superop_on_pure_state(op.map, in), n, n)
-    return _devectorize_pt_output(op.map * _map_input(op, in), n)
+    _is_pure_state(op, in) && return op(LowRankMatrix(in, conj(in)))
+    return _devectorize_pt_output(op.map * _map_input(op, in), dim(op.Hout))
 end
 function (op::SuperoperatorMap)(out, in)
-    vout = _canonicalize_pt_output(out, op.Hout)
-    if _is_pure_state(op, in)
-        _apply_superop_on_pure_state!(vout, op.map, in)
-    else
-        mul!(vout, op.map, _map_input(op, in))
-    end
+    _is_pure_state(op, in) && return op(out, LowRankMatrix(in, conj(in)))
+    mul!(_canonicalize_pt_output(out, op.Hout), op.map, _map_input(op, in))
+    return out
+end
+function (op::SuperoperatorMap)(in::LowRankMatrix)
+    n = dim(op.Hout)
+    out = zeros(promote_type(eltype(op.map), eltype(in)), n, n)
+    return op(out, in)
+end
+function (op::SuperoperatorMap)(out, in::LowRankMatrix)
+    check_size(in, op.Hin)
+    _superop_mul_low_rank!(_canonicalize_pt_output(out, op.Hout), op.map, in)
     return out
 end
 SparseArrays.sparse(op::SuperoperatorMap) = op.map
-
-_apply_superop_on_pure_state(S, ψ) = _apply_superop_on_pure_state!(zeros(promote_type(eltype(S), eltype(ψ)), size(S, 1)), S, ψ)
 
 function (op::PartialTraceMap)(in::SparseMatrixCSC)
     check_size(in, op.Hin)
@@ -1411,6 +1414,19 @@ end
     ref = partial_trace(Matrix(L), H => Hsub; alg=FullPartialTraceAlg())
     for alg in (FullPartialTraceAlg(), SubsystemPartialTraceAlg())
         @test partial_trace(L, H => Hsub; alg) ≈ ref
+    end
+end
+
+@testitem "Superoperator maps on a low-rank matrix" begin
+    import FermionicHilbertSpaces: LowRankMatrix
+    @fermions f
+    H = hilbert_space(f, 1:6, NumberConservation(3))
+    Hsub = subregion(hilbert_space(f, [1, 3, 5]), H)
+    for P in (partial_trace(H => Hsub), partial_transpose(H => hilbert_space(f, 1:6), Hsub)), r in (1, 2)
+        L = LowRankMatrix(rand(ComplexF64, dim(H), r), rand(ComplexF64, dim(H), r))
+        ref = P(Matrix(L))
+        @test P(L) ≈ ref
+        @test P(zero(ref), L) ≈ ref
     end
 end
 
