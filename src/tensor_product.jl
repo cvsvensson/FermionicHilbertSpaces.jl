@@ -1202,7 +1202,7 @@ _map_input(op::SuperoperatorMap, in) = _canonicalize_pt_input(in, op.Hin)
 # Factors (U, V) of an input that equals U * transpose(V), or nothing
 function _low_rank_factors(op::SuperoperatorMap, in)
     _is_pure_state(op, in) || return nothing
-    ψ = in isa SparseArrays.AbstractSparseVector ? Vector(in) : in # the kernels look up entries one at a time
+    ψ = in isa SparseArrays.AbstractSparseVector ? Vector(in) : in # the kernels look up entries one at a time, and the map is already larger than a dense ψ
     return (ψ, transpose(ψ'))
 end
 _low_rank_factors(op::SuperoperatorMap, in::LowRankMatrix) = (check_size(in, op.Hin); (in.U, in.V))
