@@ -1200,7 +1200,11 @@ _is_pure_state(op::SuperoperatorMap, in) = in isa AbstractVector && length(in) =
 _map_input(op::SuperoperatorMap, in) = _canonicalize_pt_input(in, op.Hin)
 
 # Factors (U, V) of an input that equals U * transpose(V), or nothing
-_low_rank_factors(op::SuperoperatorMap, in) = _is_pure_state(op, in) ? (in, conj(in)) : nothing
+function _low_rank_factors(op::SuperoperatorMap, in)
+    _is_pure_state(op, in) || return nothing
+    ψ = in isa SparseArrays.AbstractSparseVector ? Vector(in) : in # the kernels look up entries one at a time
+    return (ψ, transpose(ψ'))
+end
 _low_rank_factors(op::SuperoperatorMap, in::LowRankMatrix) = (check_size(in, op.Hin); (in.U, in.V))
 
 function (op::SuperoperatorMap)(in)
@@ -1435,13 +1439,15 @@ end
 end
 
 @testitem "Superoperator maps on a low-rank matrix" begin
+    using SparseArrays
     import FermionicHilbertSpaces: LowRankMatrix
     @fermions f
     H = hilbert_space(f, 1:6, NumberConservation(3))
     Hsub = subregion(hilbert_space(f, [1, 3, 5]), H)
     ψ = rand(ComplexF64, dim(H))
+    ψs = sprandn(ComplexF64, dim(H), 0.3)
     L = LowRankMatrix(rand(ComplexF64, dim(H), 2), rand(ComplexF64, dim(H), 2))
-    for P in (partial_trace(H => Hsub), partial_transpose(H => hilbert_space(f, 1:6), Hsub)), (x, m) in ((ψ, ψ * ψ'), (L, Matrix(L)))
+    for P in (partial_trace(H => Hsub), partial_transpose(H => hilbert_space(f, 1:6), Hsub)), (x, m) in ((ψ, ψ * ψ'), (ψs, Vector(ψs) * ψs'), (L, Matrix(L)))
         ref = P(m)
         @test P(x) ≈ ref
         @test P(zero(ref), x) ≈ ref
