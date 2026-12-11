@@ -617,7 +617,7 @@ _check_projection(Hfrom, Hto) = nothing
 _per_axis(H::AbstractHilbertSpace, n::Val) = Axes(ntuple(_ -> H, n))
 _per_axis(ax::Axes, n::Val) = ax
 _change_basis(m::AbstractMatrix, (Uout, Uin)) = Uout * m * Uin'
-_change_basis(m::LowRankMatrix, (Uout, Uin)) = Uout * Matrix(m) * Uin'
+_change_basis(m::LowRankMatrix, (Uout, Uin)) = (Uout * m.U) * transpose(conj(Uin) * m.V)
 _change_basis(v::AbstractVector, (U,)) = U * v
 _change_basis(m::UniformScaling, (Uout, Uin)) = m.λ * (Uout * Uin')
 
@@ -1074,19 +1074,35 @@ end
 _adjoint_superop(S::LinearAlgebra.Transpose{<:Any,<:SparseMatrixCSC}) = conj(parent(S))
 _adjoint_superop(S::SparseMatrixCSC) = transpose(conj(S))
 
-# w = S * vec(ψψ†) for S = transpose(St), without forming ψψ†
-function _apply_superop_on_pure_state!(w::AbstractVector, S::LinearAlgebra.Transpose{<:Any,<:SparseMatrixCSC}, ψ::AbstractVector)
-    D = length(ψ)
-    size(S, 2) == D^2 || throw(DimensionMismatch("The map must have `length(ψ)^2` = $(D^2) columns, got $(size(S, 2))"))
+# Checks w = S * vec(U * transpose(V)) is well-formed, so that the kernels may index U, V and w without bounds checks.
+function _check_low_rank_factors(w, S, U, V)
+    Base.require_one_based_indexing(w, U, V)
+    D = size(U, 1)
+    size(V, 1) == D && size(U, 2) == size(V, 2) || throw(DimensionMismatch("The factors must have equal sizes, got $(size(U)) and $(size(V))"))
+    size(S, 2) == D^2 || throw(DimensionMismatch("The input matrix must have $(size(S, 2)) entries, got $(D^2)"))
     length(w) == size(S, 1) || throw(DimensionMismatch("The output vector must have length $(size(S, 1)), got $(length(w))"))
+    return D
+end
+Base.@propagate_inbounds _low_rank_entry(U::AbstractVector, V::AbstractVector, j, k) = U[j] * V[k]
+Base.@propagate_inbounds function _low_rank_entry(U, V, j, k)
+    acc = zero(promote_type(eltype(U), eltype(V)))
+    for r in axes(U, 2)
+        acc = muladd(U[j, r], V[k, r], acc)
+    end
+    return acc
+end
+
+# w = S * vec(U * transpose(V)) for S = transpose(St), without forming U * transpose(V)
+function _superop_mul_low_rank!(w::AbstractVector, S::LinearAlgebra.Transpose{<:Any, <:SparseMatrixCSC}, U, V)
+    D = _check_low_rank_factors(w, S, U, V)
     St = parent(S)
     rows = rowvals(St)
     vals = nonzeros(St)
     @inbounds for K in axes(St, 2)
         acc = zero(eltype(w))
         for p in nzrange(St, K)
-            k, j = divrem(rows[p] - 1, D) .+ 1 # rows[p] is the column-major linear index of (j, k) in ψψ†
-            acc += vals[p] * (ψ[j] * conj(ψ[k]))
+            k, j = divrem(rows[p] - 1, D) .+ 1 # rows[p] is the column-major linear index of (j, k)
+            acc += vals[p] * _low_rank_entry(U, V, j, k)
         end
         w[K] = acc
     end
@@ -1183,23 +1199,29 @@ end
 _is_pure_state(op::SuperoperatorMap, in) = in isa AbstractVector && length(in) == dim(op.Hin)
 _map_input(op::SuperoperatorMap, in) = _canonicalize_pt_input(in, op.Hin)
 
+# Factors (U, V) of an input that equals U * transpose(V), or nothing
+function _low_rank_factors(op::SuperoperatorMap, in)
+    _is_pure_state(op, in) || return nothing
+    ψ = in isa SparseArrays.AbstractSparseVector ? Vector(in) : in # the kernels look up entries one at a time, and the map is already larger than a dense ψ
+    return (ψ, transpose(ψ'))
+end
+_low_rank_factors(op::SuperoperatorMap, in::LowRankMatrix) = (check_size(in, op.Hin); (in.U, in.V))
+
 function (op::SuperoperatorMap)(in)
+    UV = _low_rank_factors(op, in)
+    isnothing(UV) && return _devectorize_pt_output(op.map * _map_input(op, in), dim(op.Hout))
     n = dim(op.Hout)
-    _is_pure_state(op, in) && return reshape(_apply_superop_on_pure_state(op.map, in), n, n)
-    return _devectorize_pt_output(op.map * _map_input(op, in), n)
+    out = Matrix{promote_type(eltype(op.map), map(eltype, UV)...)}(undef, n, n)
+    _superop_mul_low_rank!(vec(out), op.map, UV...)
+    return out
 end
 function (op::SuperoperatorMap)(out, in)
+    UV = _low_rank_factors(op, in)
     vout = _canonicalize_pt_output(out, op.Hout)
-    if _is_pure_state(op, in)
-        _apply_superop_on_pure_state!(vout, op.map, in)
-    else
-        mul!(vout, op.map, _map_input(op, in))
-    end
+    isnothing(UV) ? mul!(vout, op.map, _map_input(op, in)) : _superop_mul_low_rank!(vout, op.map, UV...)
     return out
 end
 SparseArrays.sparse(op::SuperoperatorMap) = op.map
-
-_apply_superop_on_pure_state(S, ψ) = _apply_superop_on_pure_state!(zeros(promote_type(eltype(S), eltype(ψ)), size(S, 1)), S, ψ)
 
 function (op::PartialTraceMap)(in::SparseMatrixCSC)
     check_size(in, op.Hin)
@@ -1402,8 +1424,8 @@ end
     @test_throws ArgumentError FermionicHilbertSpaces.change_basis(sparsevec([4], [1.0], 4), Hfull => Hsec)
 end
 
-@testitem "Partial trace of a low-rank matrix" begin
-    import FermionicHilbertSpaces: LowRankMatrix, FullPartialTraceAlg, SubsystemPartialTraceAlg
+@testitem "Partial trace and change of basis of a low-rank matrix" begin
+    import FermionicHilbertSpaces: LowRankMatrix, FullPartialTraceAlg, SubsystemPartialTraceAlg, change_basis, Axes
     @fermions f
     H = hilbert_space(f, 1:6, NumberConservation(3))
     Hsub = subregion(hilbert_space(f, [1, 3, 5]), H)
@@ -1412,6 +1434,27 @@ end
     for alg in (FullPartialTraceAlg(), SubsystemPartialTraceAlg())
         @test partial_trace(L, H => Hsub; alg) ≈ ref
     end
+    Hto = Axes(hilbert_space(f, 1:6, NumberConservation(2:3)), hilbert_space(f, 1:6))
+    @test change_basis(L, H => Hto) ≈ change_basis(Matrix(L), H => Hto)
+end
+
+@testitem "Superoperator maps on a low-rank matrix" begin
+    using SparseArrays
+    import FermionicHilbertSpaces: LowRankMatrix
+    @fermions f
+    H = hilbert_space(f, 1:6, NumberConservation(3))
+    Hsub = subregion(hilbert_space(f, [1, 3, 5]), H)
+    ψ = rand(ComplexF64, dim(H))
+    ψs = sprandn(ComplexF64, dim(H), 0.3)
+    L = LowRankMatrix(rand(ComplexF64, dim(H), 2), rand(ComplexF64, dim(H), 2))
+    for P in (partial_trace(H => Hsub), partial_transpose(H => hilbert_space(f, 1:6), Hsub)), (x, m) in ((ψ, ψ * ψ'), (ψs, Vector(ψs) * ψs'), (L, Matrix(L)))
+        ref = P(m)
+        @test P(x) ≈ ref
+        @test P(zero(ref), x) ≈ ref
+    end
+    Lsub = LowRankMatrix(rand(ComplexF64, dim(Hsub), 2), rand(ComplexF64, dim(Hsub), 2))
+    E = embed(Hsub => H)
+    @test E(Lsub) ≈ E(Matrix(Lsub))
 end
 
 @testitem "Partial trace of a constrained space by whole groups" begin

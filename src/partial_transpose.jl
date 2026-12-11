@@ -245,24 +245,21 @@ function PartialTransposeMap(H::AbstractHilbertSpace, Hsub::AbstractHilbertSpace
     return PartialTransposeMap(H, Hout, Hsub, complement, kwargs, smap)
 end
 
-# |ψ⟩ ↦ map * vec(ψψ†) without forming ψψ†
-function _apply_superop_on_pure_state!(w::AbstractVector, mat::SparseMatrixCSC, ψ::AbstractVector)
-    D = length(ψ)
-    size(mat, 2) == D^2 || throw(DimensionMismatch("The map must have `length(ψ)^2` = $(D^2) columns, got $(size(mat, 2))"))
-    length(w) == size(mat, 1) || throw(DimensionMismatch("The output vector must have length $(size(mat, 1)), got $(length(w))"))
+# w = map * vec(U * transpose(V)) without forming U * transpose(V)
+function _superop_mul_low_rank!(w::AbstractVector, mat::SparseMatrixCSC, U, V)
+    D = _check_low_rank_factors(w, mat, U, V)
     fill!(w, zero(eltype(w)))
     colptr = SparseArrays.getcolptr(mat)
     rows = rowvals(mat)
     vals = nonzeros(mat)
-    # @inbounds is safe after the size checks above.
     @inbounds for c in axes(mat, 2)
         ptr_start, ptr_stop = colptr[c], colptr[c+1] - 1
         ptr_start > ptr_stop && continue
-        k, j = divrem(c - 1, D) .+ 1 # c is the column-major linear index of (j, k) in ψψ†
-        val_ψ = ψ[j] * conj(ψ[k])
-        iszero(val_ψ) && continue
+        k, j = divrem(c - 1, D) .+ 1 # c is the column-major linear index of (j, k)
+        val_L = _low_rank_entry(U, V, j, k)
+        iszero(val_L) && continue
         for ptr in ptr_start:ptr_stop
-            w[rows[ptr]] += vals[ptr] * val_ψ
+            w[rows[ptr]] += vals[ptr] * val_L
         end
     end
     return w
